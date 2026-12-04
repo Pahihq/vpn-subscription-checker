@@ -1,0 +1,54 @@
+{
+  "ip_urls": [
+    "https://api.ipify.org?format=json",
+    "https://ifconfig.co/json"
+  ],
+  "retries": 3,
+  "timeout_seconds": 5,
+  "max_endpoint_seconds": 75,
+  "latency_threshold_ms": 1500,
+  "services": [
+    {
+      "name": "Google HTTPS",
+      "url": "https://www.google.com/generate_204",
+      "expected_status": 204,
+      "required": true
+    },
+    {
+      "name": "Telegram web",
+      "url": "https://telegram.org/",
+      "kind": "content",
+      "contains": "Telegram",
+      "required": true
+    },
+    {
+      "name": "WhatsApp web",
+      "url": "https://www.whatsapp.com/robots.txt",
+      "kind": "content",
+      "contains": "User-agent",
+      "required": true
+    },
+    {
+      "name": "YouTube web",
+      "url": "https://www.youtube.com/robots.txt",
+      "kind": "content",
+      "contains": "YouTube",
+      "required": true
+    },
+    {
+      "name": "Discord Gateway discovery",
+      "url": "https://discord.com/api/v10/gateway",
+      "kind": "json",
+      "json_path": "url",
+      "json_equals": "wss://gateway.discord.gg",
+      "required": false
+    },
+    {
+      "name": "ChatGPT web",
+      "url": "https://chatgpt.com/robots.txt",
+      "kind": "content",
+      "contains": "User-agent",
+      "required": false
+    }
+  ]
+}

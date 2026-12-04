@@ -1,0 +1,330 @@
+"""Bounded HTTP checks that never bypass the endpoint's Xray tunnel."""
+import ipaddress
+import json
+import os
+import re
+import shutil
+import subprocess
+import tempfile
+import time
+from urllib.parse import urlsplit, quote
+
+from .xray import xray_session, XrayConfigError, XrayRuntimeError
+
+DEFAULT_IP_URLS = ["https://api.ipify.org?format=json", "https://ifconfig.co/json"]
+DEFAULT_DOH_URL = "https://cloudflare-dns.com/dns-query"
+MAX_BODY = 262144
+
+
+def _url(value):
+    if not isinstance(value, str) or not value.isascii() or not 1 <= len(value) <= 8192:
+        raise ValueError("URL must be a string")
+    parsed = urlsplit(value)
+    if (parsed.scheme != "https" or not parsed.hostname or parsed.username is not None
+            or parsed.fragment or any(ord(c) < 33 or ord(c) == 127 for c in value)):
+        raise ValueError("Only HTTPS URLs without credentials or fragments are allowed")
+    _ = parsed.port
+    return value
+
+
+def validate_checks(raw):
+    if not isinstance(raw, dict):
+        raise ValueError("checks must be an object")
+    urls = raw.get("ip_urls", DEFAULT_IP_URLS)
+    if not isinstance(urls, list) or len(urls) != 2:
+        raise ValueError("ip_urls must contain exactly two independent HTTPS URLs")
+    urls = [_url(u) for u in urls]
+    if urlsplit(urls[0]).hostname == urlsplit(urls[1]).hostname:
+        raise ValueError("ip_urls must use different hosts")
+    doh_url = _url(raw.get("doh_url", DEFAULT_DOH_URL))
+    if urlsplit(doh_url).query:
+        raise ValueError("doh_url must not have a query string")
+    retries = raw.get("retries", 3)
+    timeout = raw.get("timeout_seconds", 5)
+    threshold = raw.get("latency_threshold_ms", 1500)
+    budget = raw.get("max_endpoint_seconds", 75)
+    if isinstance(retries, bool) or not isinstance(retries, int) or not 1 <= retries <= 3:
+        raise ValueError("retries must be 1..3")
+    if isinstance(timeout, bool) or not isinstance(timeout, (int, float)) or not 0.1 <= timeout <= 30:
+        raise ValueError("timeout_seconds must be 0.1..30")
+    if isinstance(threshold, bool) or not isinstance(threshold, (int, float)) or not 1 <= threshold <= 60000:
+        raise ValueError("latency_threshold_ms must be 1..60000")
+    if isinstance(budget, bool) or not isinstance(budget, (int, float)) or not 1 <= budget <= 300:
+        raise ValueError("max_endpoint_seconds must be 1..300")
+    services = raw.get("services", [])
+    if not isinstance(services, list) or len(services) > 32:
+        raise ValueError("services must be a list of at most 32 entries")
+    normalized = []
+    names = set()
+    for service in services:
+        if not isinstance(service, dict) or not isinstance(service.get("name"), str) or not service["name"].strip() or len(service["name"]) > 80:
+            raise ValueError("service name is required")
+        name = service["name"].strip()
+        if any(ord(c) < 32 or 127 <= ord(c) < 160 for c in name) or name.casefold() in names:
+            raise ValueError("service names must be unique and contain no control characters")
+        names.add(name.casefold())
+        kind = service.get("kind", "http")
+        if kind not in ("http", "json", "content", "media"):
+            raise ValueError("unsupported service kind")
+        item = dict(service, name=name, kind=kind, url=_url(service.get("url")))
+        limit = item.get("max_body_bytes", 1024 if kind == "media" else MAX_BODY)
+        if isinstance(limit, bool) or not isinstance(limit, int) or not 1 <= limit <= MAX_BODY or (kind == "media" and limit > 1024):
+            raise ValueError("invalid max_body_bytes")
+        item["max_body_bytes"] = limit
+        if not isinstance(item.get("required", False), bool):
+            raise ValueError("required must be boolean")
+        status = item.get("expected_status", 206 if kind == "media" else 200)
+        if isinstance(status, bool) or not isinstance(status, int) or not 100 <= status <= 599:
+            raise ValueError("invalid expected_status")
+        item["expected_status"] = status
+        if kind == "content" and (not isinstance(item.get("contains"), str) or not item["contains"]):
+            raise ValueError("content checks require contains")
+        if kind == "json" and (not isinstance(item.get("json_path"), str) or "json_equals" not in item):
+            raise ValueError("JSON checks require json_path and json_equals")
+        normalized.append(item)
+    return dict(ip_urls=urls, doh_url=doh_url, retries=retries, timeout_seconds=timeout,
+                latency_threshold_ms=threshold, max_endpoint_seconds=budget, services=normalized)
+
+
+def _curl(url, proxy, timeout, media=False, dns=False, max_body_bytes=MAX_BODY):
+    # -q must be first: ignore curlrc. Explicit empty noproxy defeats both
+    # NO_PROXY and no_proxy, including wildcard values inherited from the host.
+    with tempfile.TemporaryDirectory() as directory:
+        body_path = os.path.join(directory, "body")
+        headers_path = os.path.join(directory, "headers")
+        stderr_path = os.path.join(directory, "stderr")
+        cmd = [shutil.which("curl") or "curl", "-q", "--config", "-", "--globoff", "--silent", "--show-error",
+               "--noproxy", "", "--proto", "=https", "--max-time", str(timeout),
+               "--connect-timeout", str(timeout), "--max-filesize", str(max_body_bytes),
+               "--dump-header", headers_path,
+               "--output", body_path, "--write-out", "%{json}"]
+        if media:
+            cmd += ["--range", "0-1023"]
+        if dns:
+            cmd += ["--header", "accept: application/dns-json"]
+        escaped = url.replace("\\", "\\\\").replace('"', '\\"')
+        config = f'proxy = "{proxy}"\nurl = "{escaped}"\n'.encode("ascii")
+        try:
+            with open(stderr_path, "w+b") as stderr:
+                proc = subprocess.run(cmd, input=config, stdout=subprocess.PIPE, stderr=stderr,
+                                      timeout=timeout + 2, check=False)
+                stderr.seek(0)
+                diagnostic = stderr.read(4096).decode("utf-8", "replace").lower()
+            metrics = json.loads(proc.stdout.decode("utf-8", "replace"))
+            # Keep only fixed diagnostic categories, never curl's potentially sensitive text.
+            metrics["_exit_code"] = proc.returncode
+            metrics["_reset"] = proc.returncode in (55, 56) and "connection reset" in diagnostic
+            if media:
+                try:
+                    with open(headers_path, "rb") as f:
+                        headers = f.read(16384).decode("iso-8859-1")
+                    match = re.search(r"(?im)^content-range:\s*bytes\s+0-(\d+)/(?:\d+|\*)\s*$", headers)
+                    metrics["content_range_end"] = int(match.group(1)) if match else None
+                except OSError:
+                    metrics["content_range_end"] = None
+            try:
+                with open(body_path, "rb") as f:
+                    body = f.read(max_body_bytes + 1)
+            except FileNotFoundError:
+                body = b""
+            if len(body) > max_body_bytes:
+                return metrics, b"", "response too large"
+            error = "" if proc.returncode == 0 else "response too large" if proc.returncode == 63 else "network error"
+            return metrics, body, error
+        except subprocess.TimeoutExpired:
+            return {"_process_timeout": True}, b"", "network error"
+        except (OSError, ValueError):
+            return {}, b"", "network error"
+
+
+def _ip(body):
+    try:
+        try:
+            data = json.loads(body)
+        except ValueError:
+            data = body.decode("utf-8").strip()
+        candidate = data.get("ip") if isinstance(data, dict) else data
+        return str(ipaddress.ip_address(candidate)) if isinstance(candidate, str) else None
+    except (ValueError, TypeError, UnicodeDecodeError):
+        return None
+
+
+def _timings(metrics):
+    def ms(key):
+        value = metrics.get(key)
+        return round(value * 1000, 1) if isinstance(value, (int, float)) and value > 0 else None
+    return {"socks_ms": ms("time_connect"), "tls_ms": ms("time_appconnect"),
+            "http_ms": ms("time_starttransfer") if metrics.get("http_code") else None,
+            "total_ms": ms("time_total")}
+
+def _connection(metrics, error=""):
+    """Evidence from this HTTPS request, not the independent DoH lookup.
+
+    Curl's time_connect is the TCP connection to the loopback SOCKS proxy.
+    A SOCKS success alone is not proof that Xray connected to the destination.
+    TLS verification error 60 proves a peer certificate was received, but does
+    not prove that the peer is the intended service.
+    """
+    code = metrics.get("_exit_code", metrics.get("exitcode"))
+    http = bool(metrics.get("http_code"))
+    tls_valid = http or bool(metrics.get("time_appconnect", 0))
+    verification_failed = code == 60 and not tls_valid
+    proxy_connected = bool(metrics.get("time_connect", 0)) or tls_valid or verification_failed
+    if http:
+        outcome = "HTTP RESPONSE"
+    elif verification_failed:
+        outcome = "TLS VERIFICATION FAILED"
+    elif code == 97 or (code == 7 and not proxy_connected):
+        outcome = "SOCKS FAILURE"
+    elif code == 28 or metrics.get("_process_timeout"):
+        outcome = "TIMEOUT"
+    elif metrics.get("_reset"):
+        outcome = "CONNECTION RESET"
+    elif code == 35:
+        outcome = "TLS HANDSHAKE FAILED"
+    elif error or (isinstance(code, int) and code != 0):
+        outcome = "NETWORK ERROR"
+    else:
+        outcome = "UNKNOWN"
+    return {
+        "proxy": "CONNECTED" if proxy_connected else "FAILED" if outcome == "SOCKS FAILURE" else "UNKNOWN",
+        "target": "CONFIRMED" if tls_valid else "PEER REACHED" if verification_failed else "UNCONFIRMED",
+        "tls": "VALID" if tls_valid else "VERIFICATION FAILED" if verification_failed else "UNCONFIRMED",
+        "http": "OBSERVED" if http else "NOT OBSERVED",
+        "outcome": outcome,
+    }
+
+
+def _dns(host, proxy, timeout, doh_url, deadline):
+    evidence = False
+    for record in ("A", "AAAA"):
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            return ("NO ANSWER", True) if evidence else ("NOT CHECKED", False)
+        url = f"{doh_url}?name={quote(host, safe='')}&type={record}"
+        metrics, body, error = _curl(url, proxy, min(timeout, remaining), dns=True)
+        code = metrics.get("http_code", 0)
+        if code in (403, 429):
+            return "RESTRICTED", True
+        if error or code != 200:
+            return "FAILED", evidence or bool(code)
+        evidence = True
+        try:
+            data = json.loads(body)
+            status = data["Status"]
+            if status == 3:
+                return "NO ANSWER", True
+            if status != 0:
+                return "FAILED", True
+            record_type = 1 if record == "A" else 28
+            for answer in data.get("Answer", []):
+                if answer.get("type") == record_type:
+                    ipaddress.ip_address(answer["data"])
+                    return "OK", True
+        except (ValueError, AttributeError, KeyError, TypeError):
+            return "INVALID RESPONSE", True
+    return "NO ANSWER", evidence
+
+
+def _service(service, proxy, timeout, deadline, doh_url=DEFAULT_DOH_URL):
+    metrics, body, error = _curl(service["url"], proxy, min(timeout, max(0.01, deadline - time.monotonic())),
+                                 service["kind"] == "media", max_body_bytes=service["max_body_bytes"])
+    code = metrics.get("http_code", 0)
+    status = "FAILED"
+    if code in (403, 429):
+        status = "RESTRICTED"
+    elif not error and code == service["expected_status"]:
+        status = "OK"
+        if service["kind"] == "media" and (not body or len(body) > 1024 or metrics.get("content_range_end") != len(body) - 1):
+            status = "INVALID RESPONSE"
+        elif service["kind"] == "content" and service["contains"].encode() not in body:
+            status = "INVALID RESPONSE"
+        elif service["kind"] == "json":
+            try:
+                value = json.loads(body)
+                for part in service["json_path"].split("."):
+                    value = value[part]
+                if value != service["json_equals"]:
+                    status = "INVALID RESPONSE"
+            except (ValueError, KeyError, TypeError, IndexError):
+                status = "INVALID RESPONSE"
+    timing = _timings(metrics)
+    connection = _connection(metrics, error)
+    hostname = urlsplit(service["url"]).hostname
+    try:
+        ipaddress.ip_address(hostname)
+        dns, doh_evidence = "IP LITERAL", False
+    except ValueError:
+        dns, doh_evidence = _dns(hostname, proxy, timeout, doh_url, deadline)
+    return {"name": service["name"], "status": status, "latency_ms": timing["total_ms"],
+            "required": service.get("required", False), "kind": service["kind"],
+            "http_status": code, "dns": dns, "timings": timing, "connection": connection,
+            "traffic_observed": connection["target"] != "UNCONFIRMED" or doh_evidence}
+
+
+def check_endpoint(endpoint, checks, xray_binary):
+    result = {"status": "UNKNOWN", "latency_ms": None, "exit_ip": None,
+              "attempts": 0, "detail": "", "services": [], "health_checks": []}
+    deadline = time.monotonic() + checks["max_endpoint_seconds"]
+    try:
+        endpoint_error = getattr(endpoint, "error", None) if not isinstance(endpoint, dict) else endpoint.get("error")
+        if endpoint_error:
+            result.update(status="CONFIG ERROR", detail="Unsupported or invalid configuration" if endpoint_error != "Unsupported or invalid configuration" else endpoint_error)
+            return result
+        with xray_session(endpoint, xray_binary) as proxy:
+            if not isinstance(proxy, str) or not re.fullmatch(r"socks5h://[0-9a-f]+:[0-9a-f]+@127\.0\.0\.1:[0-9]{1,5}", proxy):
+                raise XrayRuntimeError("invalid proxy")
+            observations = []
+            attempted_providers = set()
+            for provider, url in enumerate(checks["ip_urls"], 1):
+                for _ in range(checks["retries"]):
+                    if time.monotonic() >= deadline:
+                        break
+                    attempted_providers.add(provider)
+                    result["attempts"] += 1
+                    metrics, body, error = _curl(url, proxy, min(checks["timeout_seconds"], max(0.01, deadline - time.monotonic())))
+                    code = metrics.get("http_code", 0)
+                    ip = _ip(body) if not error and code == 200 else None
+                    observations.append((ip, code, _timings(metrics)))
+                    result["health_checks"].append({"provider": provider, "http_status": code, "status": "OK" if ip else "RESTRICTED" if code in (403, 429) else "INVALID RESPONSE" if code else "FAILED", "timings": _timings(metrics), "connection": _connection(metrics, error)})
+                    if ip or code in (403, 429):
+                        break
+            ips = [item for item in observations if item[0]]
+            if ips:
+                result["exit_ip"] = ips[0][0]
+                result["latency_ms"] = ips[0][2]["total_ms"]
+            for service in checks["services"]:
+                if time.monotonic() >= deadline:
+                    result["services"].append(dict(name=service["name"], status="NOT CHECKED", latency_ms=None, required=service.get("required", False), kind=service["kind"], dns="NOT CHECKED", connection=_connection({})))
+                else:
+                    result["services"].append(_service(service, proxy, checks["timeout_seconds"], deadline,
+                                                       checks["doh_url"]))
+            traffic_observed = any(
+                check["connection"]["target"] != "UNCONFIRMED" for check in result["health_checks"]
+            ) or any(
+                service.get("traffic_observed") for service in result["services"]
+            )
+            if len(ips) >= 2:
+                result["status"] = "ONLINE"
+            elif ips:
+                result["status"] = "DEGRADED"
+            elif len(attempted_providers) == len(checks["ip_urls"]) and not traffic_observed:
+                result["status"] = "OFFLINE"
+            if result["status"] == "ONLINE" and len({row[0] for row in ips}) > 1 and len({ipaddress.ip_address(row[0]).version for row in ips}) == 1:
+                result["status"] = "DEGRADED"
+            if result["status"] == "ONLINE" and any(s["required"] and s["status"] != "OK" for s in result["services"]):
+                result["status"] = "DEGRADED"
+            if result["status"] == "ONLINE" and result["latency_ms"] is not None and result["latency_ms"] > checks["latency_threshold_ms"]:
+                result["status"] = "HIGH LATENCY"
+            result["detail"] = {
+                "ONLINE": "Both IP checks succeeded",
+                "DEGRADED": "Partial verification or required service failure",
+                "HIGH LATENCY": "IP checks succeeded and latency exceeds the threshold",
+                "OFFLINE": "No TLS or HTTP response through tunnel",
+                "UNKNOWN": "IP verification incomplete with observed traffic" if traffic_observed else "IP verification did not finish",
+            }[result["status"]]
+    except XrayConfigError:
+        result.update(status="CONFIG ERROR", detail="Invalid endpoint configuration")
+    except XrayRuntimeError:
+        result.update(status="UNKNOWN", detail="Xray could not start or exited")
+    return result

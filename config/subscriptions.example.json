@@ -1,0 +1,8 @@
+[
+  {
+    "id": "remnawave-primary",
+    "url": "https://subscription.example.com/your-subscription-token",
+    "user_agent": "v2rayN",
+    "allow_empty": false
+  }
+]
