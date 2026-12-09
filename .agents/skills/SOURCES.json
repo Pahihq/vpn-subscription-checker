@@ -1,0 +1,138 @@
+{
+  "scope": "project-only",
+  "skills": [
+    {
+      "name": "accessibility-audit-websites",
+      "source": "existing local installation",
+      "commit": null,
+      "skill_sha256": "0d939274a263341e4b28090c4a0534dd492911041c100d4f5ec5468876faf7ee",
+      "trust": "acceptable",
+      "execution": "copied only; no hooks, package managers or startup scripts executed"
+    },
+    {
+      "name": "ai-ui-dev-handoff",
+      "source": "https://github.com/PaperMoonuu/Design-workflow-skills",
+      "commit": "268e4d3e44d6c6de03654aae706a14af1b12b4e5",
+      "skill_sha256": "e4e8b81d52a482308fc45062c48ee4e53e105f68a95206a58104064a356643af",
+      "trust": "acceptable",
+      "execution": "copied only; no hooks, package managers or startup scripts executed"
+    },
+    {
+      "name": "color-expert",
+      "source": "https://github.com/meodai/skill.color-expert",
+      "commit": "5bf7c7704d56bccc6aeea38c36bcf449abe56a6c",
+      "skill_sha256": "6c1b407eb645ff3b2598ad368d362f03834015715e940b7b2b1f3c1491bf2f25",
+      "trust": "acceptable",
+      "execution": "copied only; no hooks, package managers or startup scripts executed"
+    },
+    {
+      "name": "design-taste-frontend",
+      "source": "existing local installation",
+      "commit": null,
+      "skill_sha256": "ee847084e58f5a81a46120912be9cd15f083570a6ca8f3d1a30372a720633043",
+      "trust": "acceptable",
+      "execution": "copied only; no hooks, package managers or startup scripts executed"
+    },
+    {
+      "name": "figma",
+      "source": "https://github.com/openai/skills",
+      "commit": "49f948faa9258a0c61caceaf225e179651397431",
+      "skill_sha256": "5b11f7c8d0ce4c047b401323e7b8fe6559bd3162a3397bf5248634a5444609d5",
+      "trust": "preferred",
+      "execution": "copied only; no hooks, package managers or startup scripts executed"
+    },
+    {
+      "name": "figma-implement-design",
+      "source": "https://github.com/openai/skills",
+      "commit": "49f948faa9258a0c61caceaf225e179651397431",
+      "skill_sha256": "63f3d12d444547bbf68c10a12982b1f42e0f6e26fc074324564a13184d4b15ad",
+      "trust": "preferred",
+      "execution": "copied only; no hooks, package managers or startup scripts executed"
+    },
+    {
+      "name": "gpt-taste",
+      "source": "existing local installation",
+      "commit": null,
+      "skill_sha256": "d2dfb60b01f5b45bdc2d25a3c6a7eed04d6ec59715361182c2f49369a3f87a77",
+      "trust": "acceptable",
+      "execution": "copied only; no hooks, package managers or startup scripts executed"
+    },
+    {
+      "name": "gsap-core",
+      "source": "existing local installation",
+      "commit": null,
+      "skill_sha256": "3887b47e050ab5afbe2a9a820f23d39fa02ab785e06a343be44c6f91d84d12b3",
+      "trust": "preferred",
+      "execution": "copied only; no hooks, package managers or startup scripts executed"
+    },
+    {
+      "name": "gsap-performance",
+      "source": "existing local installation",
+      "commit": null,
+      "skill_sha256": "f180c6c673bd53003b5f2d9ca765a403eb3f96909ad094d7d55db6c829a921ff",
+      "trust": "preferred",
+      "execution": "copied only; no hooks, package managers or startup scripts executed"
+    },
+    {
+      "name": "gsap-plugins",
+      "source": "existing local installation",
+      "commit": null,
+      "skill_sha256": "5838b856c74c07fbc9fa99b6dfd1eee34ea554c3e530c30e0d58014b707d70a4",
+      "trust": "preferred",
+      "execution": "copied only; no hooks, package managers or startup scripts executed"
+    },
+    {
+      "name": "gsap-scrolltrigger",
+      "source": "existing local installation",
+      "commit": null,
+      "skill_sha256": "9351b6666a4749c0740406ea363aaccb99a087ff45cc5e8b99a0f367facf3ef4",
+      "trust": "preferred",
+      "execution": "copied only; no hooks, package managers or startup scripts executed"
+    },
+    {
+      "name": "gsap-timeline",
+      "source": "existing local installation",
+      "commit": null,
+      "skill_sha256": "1a8b0f39cc4be3ed3d834b89672e4ae2f151b901dc3450bebf10bbc45379fe02",
+      "trust": "preferred",
+      "execution": "copied only; no hooks, package managers or startup scripts executed"
+    },
+    {
+      "name": "gsap-utils",
+      "source": "existing local installation",
+      "commit": null,
+      "skill_sha256": "1927bcc4ea95b38203404ad5ea1d060b15c4a886c65ae53e885ff1793aabe0ba",
+      "trust": "preferred",
+      "execution": "copied only; no hooks, package managers or startup scripts executed"
+    },
+    {
+      "name": "impeccable",
+      "source": "existing local installation",
+      "commit": null,
+      "skill_sha256": "5fb0d412928c03e62d2536adfd878ad6aad6f9ce343956aa4f7164da06da3459",
+      "trust": "acceptable",
+      "execution": "copied only; no hooks, package managers or startup scripts executed"
+    },
+    {
+      "name": "l1-ai-design-review",
+      "source": "https://github.com/PaperMoonuu/Design-workflow-skills",
+      "commit": "268e4d3e44d6c6de03654aae706a14af1b12b4e5",
+      "skill_sha256": "4cdc09eeef238a4723500ab35d2f6dc54a6efe3ea124d7d5342f19781201acd4",
+      "trust": "acceptable",
+      "execution": "copied only; no hooks, package managers or startup scripts executed"
+    },
+    {
+      "name": "ui-ux-pro-max",
+      "source": "https://github.com/nextlevelbuilder/ui-ux-pro-max-skill",
+      "commit": "7a2be2524d438f1b9518172cdefcafde63d8ef9a",
+      "skill_sha256": "e395a1377174ffd6e2aa00a63e7e16df6afe6fcb32c2210bbac2b60117e4e0fd",
+      "trust": "acceptable",
+      "execution": "copied only; no hooks, package managers or startup scripts executed"
+    }
+  ],
+  "notes": [
+    "Figma account plugin is GLOBAL and was not connected; only local Figma skills were installed.",
+    "Design Workflow upstream publishes l1-ai-design-review and ai-ui-dev-handoff; l3/l4 are not present in the inspected revision.",
+    "Existing global skill installations were not changed."
+  ]
+}
