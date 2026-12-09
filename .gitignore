@@ -2,3 +2,7 @@
 config/subscriptions.json
 state/
 __pycache__/
+.playwright-cli/
+output/playwright/
+.impeccable/runtime/
+.venv/

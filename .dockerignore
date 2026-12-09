@@ -3,3 +3,5 @@
 !requirements.txt
 !checker/
 !checker/*.py
+!checker/web/
+!checker/web/*

@@ -17,6 +17,7 @@ from psycopg.conninfo import make_conninfo
 
 from .collector import read_settings, run_cycle
 from .metrics import http_metrics
+from .notifications import NotificationSettings
 from .store import Store
 from .telegram import Telegram, TelegramError, command_reply, report, scheduled_report
 
@@ -77,26 +78,38 @@ def monitor(store, config, settings, cache, xray, bot, state, stop, once):
     state['cycle'] = latest
     now = _utcnow()
     scheduled = min(latest['next_at'], now + period) if latest and not once else now
+    state['scan'] = dict(running=False, next_at=scheduled)
     # UTC epoch boundaries are independent of scan scheduling and /check.  A new
     # installation starts at the next boundary; a restart catches up once.
     report_cursor = None
-    if bot and send_reports and not once:
-        report_cursor = store.report_cursor(int(now.timestamp()) // interval * interval)
     next_poll = next_send = 0.0
     job = None
     with ThreadPoolExecutor(max_workers=1) as executor:
         while not stop.is_set():
+            preferences = state['notifications'].snapshot() if 'notifications' in state else {
+                'enabled': True, 'reports': send_reports, 'incidents_after': incidents_after,
+            }
+            enabled = preferences['enabled']
+            send_reports = preferences['reports']
+            incidents_after = preferences['incidents_after']
+            if bot and enabled and send_reports and not once:
+                if report_cursor is None:
+                    now = _utcnow()
+                    report_cursor = store.report_cursor(int(now.timestamp()) // interval * interval)
+            else:
+                report_cursor = None
             if job is not None and job.done():
                 refreshed, results = job.result()
                 finished_at = _utcnow()
                 scheduled = _next_slot(anchor, finished_at, period) if finished_at >= scheduled else scheduled
                 latest = dict(started_at=started_at, finished_at=finished_at, next_at=scheduled,
                               subscriptions=refreshed, results=results)
-                summary = report(latest, zone) if bot and send_reports and once else None
+                summary = report(latest, zone) if bot and enabled and send_reports and once else None
                 store.record_cycle(started_at, finished_at, scheduled, refreshed, results, summary,
-                                   incidents_after=incidents_after, notify=bot is not None,
+                                   incidents_after=incidents_after, notify=bot is not None and enabled,
                                    retention_days=retention, fresh=True)
                 state['cycle'] = latest
+                state['scan'] = dict(running=False, next_at=scheduled)
                 job = None
                 LOG.info('Цикл завершён: %d узлов, %d/%d подписок обновлено, %.1f с', len(results),
                          sum(refreshed.values()), len(refreshed), (finished_at - started_at).total_seconds())
@@ -112,6 +125,7 @@ def monitor(store, config, settings, cache, xray, bot, state, stop, once):
                 started_at = now
                 anchor = scheduled
                 job = executor.submit(run_cycle, *settings, cache, workers, xray, stop)
+                state['scan'] = dict(running=True, started_at=started_at, next_at=scheduled)
 
             if report_cursor is not None:
                 slot = int(now.timestamp()) // interval * interval
@@ -134,6 +148,7 @@ def monitor(store, config, settings, cache, xray, bot, state, stop, once):
                             if verb == '/check':
                                 if job is None:
                                     scheduled = _utcnow()
+                                    state['scan'] = dict(running=False, next_at=scheduled)
                                     response = 'Внеплановая проверка поставлена в очередь.'
                                 else:
                                     response = 'Проверка уже выполняется.'
@@ -144,7 +159,7 @@ def monitor(store, config, settings, cache, xray, bot, state, stop, once):
                 except TelegramError as error:
                     LOG.warning('Telegram getUpdates недоступен (HTTP %s)', error.http_status or '—')
                     next_poll = time.monotonic() + max(error.retry_after, 15)
-            if bot and not once and time.monotonic() >= next_send:
+            if bot and enabled and not once and time.monotonic() >= next_send:
                 pending = store.pending_alerts(limit=1)
                 next_send = time.monotonic() + 3.2
                 if pending:
@@ -198,6 +213,10 @@ def main():
         for event in (signal.SIGINT, signal.SIGTERM):
             signal.signal(event, lambda *_: stop.set())
         state = {'started_at': time.time()}
+        state['notifications'] = NotificationSettings(cache / 'notifications.json', {
+            'enabled': True, 'reports': env_flag('TELEGRAM_REPORTS', False),
+            'incidents_after': env_int('INCIDENT_AFTER_CYCLES', 1, 1, 20),
+        }, configured=bot is not None)
         store = Store(dsn, timezone_name=os.getenv('REPORT_TIMEZONE', 'Europe/Moscow'))
         with store.leader():
             store.initialize()

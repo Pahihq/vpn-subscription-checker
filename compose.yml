@@ -24,6 +24,8 @@ services:
       TELEGRAM_REPORTS: ${TELEGRAM_REPORTS:-false}
       METRICS_ADDRESS: 0.0.0.0
     read_only: true
+    ports:
+      - "127.0.0.1:${WEB_PORT:-8080}:9808"
     cap_drop: [ALL]
     security_opt: [no-new-privileges:true]
     tmpfs:
