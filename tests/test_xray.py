@@ -5,7 +5,7 @@ import socket
 import subprocess
 import unittest
 from unittest import mock
-from urllib.parse import urlsplit
+from urllib.parse import quote, urlsplit
 
 from checker.xray import XrayConfigError, XrayRuntimeError, parse_subscription, xray_session
 from checker.probe import check_endpoint
@@ -59,7 +59,7 @@ class ParserTests(unittest.TestCase):
     def test_html_json_and_invalid_feed_rejected(self):
         for data in (b"", b"<html>bad</html>", b'{"outbounds": []}', b"not a subscription"):
             with self.assertRaises(ValueError): parse_subscription(data)
-        ep = parse_subscription(b"hysteria2://secret@example.com:443#Name")[0]
+        ep = parse_subscription(b"unsupported://secret@example.com:443#Name")[0]
         self.assertIsNotNone(ep.error)
         self.assertNotIn("secret", repr(ep))
 
@@ -68,9 +68,41 @@ class ParserTests(unittest.TestCase):
         with self.assertRaises(XrayRuntimeError) as ctx:
             with xray_session(ep, "missing-xray-binary"): pass
         self.assertNotIn("secret", str(ctx.exception))
-        bad = parse_subscription(b"hysteria2://secret@example.com:443")[0]
+        bad = parse_subscription(b"unsupported://secret@example.com:443")[0]
         with self.assertRaises(XrayConfigError):
             with xray_session(bad, "missing-xray-binary"): pass
+
+    def test_hysteria_alias_authentication_names_and_congestion(self):
+        mask = quote(json.dumps({"quicParams": {"congestion": "bbr"}}))
+        uri = f'hysteria2://user:secret@example.com?sni=example.org&fm={mask}#' + quote('🇸🇪 Sweden user:secret')
+        ep = parse_subscription(uri.encode())[0]
+        self.assertIsNone(ep.error)
+        self.assertEqual((ep.protocol, ep.transport, ep.security), ('hysteria', 'hysteria', 'tls'))
+        self.assertEqual(ep.name, '🇸🇪 Sweden [redacted]')
+        self.assertEqual(ep.outbound['settings'], {'version': 2, 'address': 'example.com', 'port': 443})
+        self.assertEqual(ep.outbound['streamSettings']['hysteriaSettings']['auth'], 'user:secret')
+        self.assertEqual(ep.outbound['streamSettings']['finalmask']['quicParams']['congestion'], 'bbr')
+        alias = parse_subscription(uri.replace('hysteria2://', 'hy2://').encode())[0]
+        self.assertEqual(alias.key, ep.key)
+        self.assertNotEqual(parse_subscription(uri.replace('user:secret', 'other:password').encode())[0].key, ep.key)
+
+    def test_hysteria_rejects_insecure_tls_arbitrary_masks_and_wrong_versions(self):
+        for query in ('insecure=1', 'allowInsecure=true', 'security=none', 'type=ws',
+                      'unknown=1', 'fm=' + quote('{"tcp":[{"type":"header-custom"}]}'),
+                      'fm=' + quote('{"quicParams":{"congestion":[]}}')):
+            with self.subTest(query=query):
+                ep = parse_subscription(('hy2://secret@example.com:443?' + query).encode())[0]
+                self.assertIsNotNone(ep.error)
+                self.assertNotIn('secret', repr(ep))
+        self.assertIsNotNone(parse_subscription(b'hysteria://secret@example.com:443')[0].error)
+
+    def test_grpc_uri_modes(self):
+        base = 'vless://11111111-1111-4111-8111-111111111111@example.com:443?security=tls&type=grpc&mode='
+        for mode, multi in [('gun', False), ('multi', True)]:
+            ep = parse_subscription((base + mode).encode())[0]
+            self.assertIsNone(ep.error)
+            self.assertEqual(ep.outbound['streamSettings']['grpcSettings']['multiMode'], multi)
+        self.assertIsNotNone(parse_subscription((base + 'invalid').encode())[0].error)
 
 
 @unittest.skipUnless(os.environ.get("XRAY_TEST_BINARY"), "XRAY_TEST_BINARY is not set")

@@ -98,7 +98,10 @@ def _stream(q: dict, default_security: str) -> tuple[dict, str, str]:
     elif network == "grpc":
         if path or host:
             raise ValueError("Unsupported gRPC parameter")
-        s["grpcSettings"] = {"serviceName": q.pop("serviceName", ""), "multiMode": False}
+        mode = q.pop("mode", "gun") or "gun"
+        if mode not in {"gun", "multi"}:
+            raise ValueError("Unsupported gRPC mode")
+        s["grpcSettings"] = {"serviceName": q.pop("serviceName", ""), "multiMode": mode == "multi"}
     elif path or host:
         raise ValueError("Unsupported raw transport parameter")
     sni = q.pop("sni", "")
@@ -132,7 +135,7 @@ def _endpoint(uri: str) -> Endpoint:
     protocol = uri.split(":", 1)[0].lower()
     name, server, transport, security = "Unnamed server", "", "", ""
     try:
-        if protocol not in {"vless", "vmess", "trojan", "ss"}:
+        if protocol not in {"vless", "vmess", "trojan", "ss", "hysteria2", "hy2"}:
             raise ValueError("Unsupported protocol")
         if protocol == "vmess":
             obj = json.loads(_b64(uri.split("://", 1)[1]).decode("utf-8"))
@@ -172,6 +175,36 @@ def _endpoint(uri: str) -> Endpoint:
                 settings = {"address": server, "port": port, "method": method, "password": password}
                 stream, transport, security = {"network": "raw", "security": "none"}, "raw", "none"
                 protocol = "shadowsocks"
+            elif protocol in {"hysteria2", "hy2"}:
+                if u.password is not None:
+                    auth += ":" + unquote(u.password)
+                if not auth:
+                    raise ValueError("Missing Hysteria authentication")
+                if "insecure" in q:
+                    if "allowInsecure" in q:
+                        raise ValueError("Duplicate TLS verification setting")
+                    q["allowInsecure"] = q.pop("insecure")
+                mask = q.pop("fm", "")
+                stream, transport, security = _stream(q, "tls")
+                if transport != "raw" or security != "tls" or q:
+                    raise ValueError("Unsupported Hysteria option")
+                stream["network"] = transport = "hysteria"
+                stream["tlsSettings"].setdefault("alpn", ["h3"])
+                stream["hysteriaSettings"] = {"version": 2, "auth": auth}
+                if mask:
+                    if len(mask) > 4096:
+                        raise ValueError("Hysteria finalmask is too large")
+                    finalmask = json.loads(mask)
+                    # shortcut: only QUIC congestion is accepted; extend the whitelist for other masks.
+                    if (not isinstance(finalmask, dict) or set(finalmask) != {"quicParams"}
+                            or not isinstance(finalmask["quicParams"], dict)
+                            or set(finalmask["quicParams"]) != {"congestion"}
+                            or finalmask["quicParams"]["congestion"] not in ("bbr", "reno", "brutal")):
+                        raise ValueError("Unsupported Hysteria finalmask")
+                    stream["finalmask"] = finalmask
+                port = 443 if port is None else port
+                settings = {"version": 2, "address": server, "port": port}
+                protocol = "hysteria"
             else:
                 if not auth or u.password is not None: raise ValueError("Invalid credentials")
                 if protocol == "vless":
@@ -192,10 +225,12 @@ def _endpoint(uri: str) -> Endpoint:
             secret = settings.get(field, "")
             if secret:
                 name = name.replace(secret, "[redacted]")
+        if protocol == "hysteria":
+            name = name.replace(auth, "[redacted]")
         outbound = {"protocol": protocol, "settings": settings, "streamSettings": stream}
         key = hashlib.sha256(json.dumps(outbound, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
         return Endpoint(key, name, server, protocol, transport, security, _country(name), outbound, None)
-    except (ValueError, KeyError, TypeError, UnicodeError, IndexError, json.JSONDecodeError):
+    except (ValueError, KeyError, TypeError, UnicodeError, IndexError, RecursionError):
         key = hashlib.sha256(uri.split("#", 1)[0].encode("utf-8")).hexdigest()
         return Endpoint(key, "Invalid server", "", protocol, transport, security, "", None, "Unsupported or invalid configuration")
 
@@ -230,7 +265,7 @@ def _read_exact(sock: socket.socket, size: int) -> bytes:
 
 @contextmanager
 def xray_session(endpoint: Endpoint, binary: str):
-    if endpoint.error or not endpoint.outbound or endpoint.protocol not in {"vless", "vmess", "trojan", "shadowsocks"} or endpoint.outbound.get("protocol") != endpoint.protocol:
+    if endpoint.error or not endpoint.outbound or endpoint.protocol not in {"vless", "vmess", "trojan", "shadowsocks", "hysteria"} or endpoint.outbound.get("protocol") != endpoint.protocol:
         raise XrayConfigError("Invalid endpoint configuration")
     process = None
     # A private temporary directory keeps credential-bearing config outside the workspace.
