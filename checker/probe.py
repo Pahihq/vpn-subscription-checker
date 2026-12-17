@@ -1,4 +1,5 @@
-"""Bounded HTTP checks that never bypass the endpoint's Xray tunnel."""
+"""Bounded HTTP checks through the endpoint’s local Xray instance."""
+from concurrent.futures import ThreadPoolExecutor
 import ipaddress
 import json
 import os
@@ -9,6 +10,7 @@ import tempfile
 import time
 from urllib.parse import urlsplit, quote
 
+from .routing import routing_rules
 from .xray import xray_session, XrayConfigError, XrayRuntimeError
 
 DEFAULT_IP_URLS = ["https://api.ipify.org?format=json", "https://ifconfig.co/json"]
@@ -52,8 +54,8 @@ def validate_checks(raw):
     if isinstance(budget, bool) or not isinstance(budget, (int, float)) or not 1 <= budget <= 300:
         raise ValueError("max_endpoint_seconds must be 1..300")
     services = raw.get("services", [])
-    if not isinstance(services, list) or len(services) > 32:
-        raise ValueError("services must be a list of at most 32 entries")
+    if not isinstance(services, list) or len(services) > 544:
+        raise ValueError("services must be a list of at most 544 entries")
     normalized = []
     names = set()
     for service in services:
@@ -64,9 +66,15 @@ def validate_checks(raw):
             raise ValueError("service names must be unique and contain no control characters")
         names.add(name.casefold())
         kind = service.get("kind", "http")
-        if kind not in ("http", "json", "content", "media"):
+        if kind not in ("http", "json", "content", "media", "gemini", "head"):
             raise ValueError("unsupported service kind")
         item = dict(service, name=name, kind=kind, url=_url(service.get("url")))
+        if kind == "gemini":
+            if not re.fullmatch(
+                r"https://generativelanguage[.]googleapis[.]com/v1beta/models/gemini-[a-zA-Z0-9.-]+:generateContent",
+                item["url"],
+            ):
+                raise ValueError("invalid Gemini API URL")
         limit = item.get("max_body_bytes", 1024 if kind == "media" else MAX_BODY)
         if isinstance(limit, bool) or not isinstance(limit, int) or not 1 <= limit <= MAX_BODY or (kind == "media" and limit > 1024):
             raise ValueError("invalid max_body_bytes")
@@ -82,11 +90,11 @@ def validate_checks(raw):
         if kind == "json" and (not isinstance(item.get("json_path"), str) or "json_equals" not in item):
             raise ValueError("JSON checks require json_path and json_equals")
         normalized.append(item)
-    return dict(ip_urls=urls, doh_url=doh_url, retries=retries, timeout_seconds=timeout,
+    return dict(routing=routing_rules(raw.get("routing"), [*urls, doh_url]), ip_urls=urls, doh_url=doh_url, retries=retries, timeout_seconds=timeout,
                 latency_threshold_ms=threshold, max_endpoint_seconds=budget, services=normalized)
 
 
-def _curl(url, proxy, timeout, media=False, dns=False, max_body_bytes=MAX_BODY):
+def _curl(url, proxy, timeout, media=False, dns=False, max_body_bytes=MAX_BODY, gemini_key=None, head=False):
     # -q must be first: ignore curlrc. Explicit empty noproxy defeats both
     # NO_PROXY and no_proxy, including wildcard values inherited from the host.
     with tempfile.TemporaryDirectory() as directory:
@@ -98,12 +106,20 @@ def _curl(url, proxy, timeout, media=False, dns=False, max_body_bytes=MAX_BODY):
                "--connect-timeout", str(timeout), "--max-filesize", str(max_body_bytes),
                "--dump-header", headers_path,
                "--output", body_path, "--write-out", "%{json}"]
+        if head:
+            cmd += ["--head"]
         if media:
             cmd += ["--range", "0-1023"]
         if dns:
             cmd += ["--header", "accept: application/dns-json"]
         escaped = url.replace("\\", "\\\\").replace('"', '\\"')
         config = f'proxy = "{proxy}"\nurl = "{escaped}"\n'.encode("ascii")
+        if gemini_key:
+            config += f'header = "x-goog-api-key: {gemini_key}"\n'.encode("ascii")
+            cmd += ["--json", json.dumps({
+                "contents": [{"parts": [{"text": "Reply with exactly OK"}]}],
+                "generationConfig": {"maxOutputTokens": 64, "temperature": 0},
+            })]
         try:
             with open(stderr_path, "w+b") as stderr:
                 proc = subprocess.run(cmd, input=config, stdout=subprocess.PIPE, stderr=stderr,
@@ -226,13 +242,49 @@ def _dns(host, proxy, timeout, doh_url, deadline):
     return "NO ANSWER", evidence
 
 
+def _gemini_status(code, body):
+    text = body.decode("utf-8", "replace").casefold()
+    if re.search(r"(location|country|region).{0,55}(not supported|unsupported|unavailable)|"
+                 r"(not available|unavailable|isn.t available).{0,50}(country|region|location)|"
+                 r"недоступ.{0,45}(стране|регионе)|(страна|регион).{0,30}не поддерж", text):
+        return "RESTRICTED"
+    if code != 200:
+        return "FAILED"
+    try:
+        candidate = json.loads(body)["candidates"][0]
+        parts = candidate["content"]["parts"]
+        reply = "".join(part["text"] for part in parts if not part.get("thought"))
+        if candidate.get("finishReason", "STOP") == "STOP" and reply.strip() == "OK":
+            return "OK"
+    except (ValueError, KeyError, TypeError, IndexError, AttributeError):
+        pass
+    return "INVALID RESPONSE"
+
+
+def _skipped(service):
+    return dict(name=service["name"], status="NOT CHECKED", latency_ms=None,
+                required=service.get("required", False), kind=service["kind"],
+                dns="NOT CHECKED", connection=_connection({}))
+
+
 def _service(service, proxy, timeout, deadline, doh_url=DEFAULT_DOH_URL):
+    options = {"head": True} if service["kind"] == "head" else {}
+    if service["kind"] == "gemini":
+        key = os.getenv("GEMINI_API_KEY", "").strip()
+        if not re.fullmatch(r"[a-zA-Z0-9_-]+", key):
+            return _skipped(service)
+        options["gemini_key"] = key
+        timeout = max(timeout, 15)
     metrics, body, error = _curl(service["url"], proxy, min(timeout, max(0.01, deadline - time.monotonic())),
-                                 service["kind"] == "media", max_body_bytes=service["max_body_bytes"])
+                                 service["kind"] == "media", max_body_bytes=service["max_body_bytes"], **options)
     code = metrics.get("http_code", 0)
     status = "FAILED"
     if code in (403, 429):
         status = "RESTRICTED"
+    elif not error and service["kind"] == "head":
+        status = "OK" if 200 <= code < 300 or code in (301, 302, 303, 307, 308) else "FAILED"
+    elif not error and service["kind"] == "gemini":
+        status = _gemini_status(code, body)
     elif not error and code == service["expected_status"]:
         status = "OK"
         if service["kind"] == "media" and (not body or len(body) > 1024 or metrics.get("content_range_end") != len(body) - 1):
@@ -251,15 +303,37 @@ def _service(service, proxy, timeout, deadline, doh_url=DEFAULT_DOH_URL):
     timing = _timings(metrics)
     connection = _connection(metrics, error)
     hostname = urlsplit(service["url"]).hostname
-    try:
-        ipaddress.ip_address(hostname)
-        dns, doh_evidence = "IP LITERAL", False
-    except ValueError:
-        dns, doh_evidence = _dns(hostname, proxy, timeout, doh_url, deadline)
+    if service["kind"] == "head":
+        dns, doh_evidence = "NOT CHECKED", False
+    else:
+        try:
+            ipaddress.ip_address(hostname)
+            dns, doh_evidence = "IP LITERAL", False
+        except ValueError:
+            dns, doh_evidence = _dns(hostname, proxy, timeout, doh_url, deadline)
     return {"name": service["name"], "status": status, "latency_ms": timing["total_ms"],
             "required": service.get("required", False), "kind": service["kind"],
             "http_status": code, "dns": dns, "timings": timing, "connection": connection,
             "traffic_observed": connection["target"] != "UNCONFIRMED" or doh_evidence}
+
+
+def _run_services(checks, proxy, deadline, ip_verified):
+    def run(service):
+        if time.monotonic() >= deadline:
+            return _skipped(service)
+        return _service(service, proxy, checks["timeout_seconds"], deadline, checks["doh_url"])
+
+    services = checks["services"]
+    # Preserve ordering and prioritize full probes over bulk HEAD requests.
+    rows = [run(item) if item["kind"] != "head" else None for item in services]
+    pending = [i for i, row in enumerate(rows) if row is None]
+    if pending:
+        reachable = ip_verified or not any(rows) or any(row and row.get("traffic_observed") for row in rows)
+        with ThreadPoolExecutor(max_workers=8) as pool:
+            probes = (services[i] for i in pending)
+            for i, row in zip(pending, pool.map(run if reachable else _skipped, probes)):
+                rows[i] = row
+    return rows
 
 
 def check_endpoint(endpoint, checks, xray_binary):
@@ -271,7 +345,7 @@ def check_endpoint(endpoint, checks, xray_binary):
         if endpoint_error:
             result.update(status="CONFIG ERROR", detail="Unsupported or invalid configuration" if endpoint_error != "Unsupported or invalid configuration" else endpoint_error)
             return result
-        with xray_session(endpoint, xray_binary) as proxy:
+        with xray_session(endpoint, xray_binary, checks.get("routing")) as proxy:
             if not isinstance(proxy, str) or not re.fullmatch(r"socks5h://[0-9a-f]+:[0-9a-f]+@127\.0\.0\.1:[0-9]{1,5}", proxy):
                 raise XrayRuntimeError("invalid proxy")
             observations = []
@@ -285,24 +359,20 @@ def check_endpoint(endpoint, checks, xray_binary):
                     metrics, body, error = _curl(url, proxy, min(checks["timeout_seconds"], max(0.01, deadline - time.monotonic())))
                     code = metrics.get("http_code", 0)
                     ip = _ip(body) if not error and code == 200 else None
-                    observations.append((ip, code, _timings(metrics)))
-                    result["health_checks"].append({"provider": provider, "http_status": code, "status": "OK" if ip else "RESTRICTED" if code in (403, 429) else "INVALID RESPONSE" if code else "FAILED", "timings": _timings(metrics), "connection": _connection(metrics, error)})
+                    timings = _timings(metrics)
+                    observations.append((ip, code, timings))
+                    result["health_checks"].append({"provider": provider, "http_status": code, "status": "OK" if ip else "RESTRICTED" if code in (403, 429) else "INVALID RESPONSE" if code else "FAILED", "timings": timings, "connection": _connection(metrics, error)})
                     if ip or code in (403, 429):
                         break
             ips = [item for item in observations if item[0]]
             if ips:
                 result["exit_ip"] = ips[0][0]
                 result["latency_ms"] = ips[0][2]["total_ms"]
-            for service in checks["services"]:
-                if time.monotonic() >= deadline:
-                    result["services"].append(dict(name=service["name"], status="NOT CHECKED", latency_ms=None, required=service.get("required", False), kind=service["kind"], dns="NOT CHECKED", connection=_connection({})))
-                else:
-                    result["services"].append(_service(service, proxy, checks["timeout_seconds"], deadline,
-                                                       checks["doh_url"]))
+            result["services"] = _run_services(checks, proxy, deadline, bool(ips))
             traffic_observed = any(
                 check["connection"]["target"] != "UNCONFIRMED" for check in result["health_checks"]
             ) or any(
-                service.get("traffic_observed") for service in result["services"]
+                service.get("traffic_observed") and not checks.get("routing") for service in result["services"]
             )
             if len(ips) >= 2:
                 result["status"] = "ONLINE"

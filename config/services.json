@@ -5,7 +5,7 @@
   ],
   "retries": 3,
   "timeout_seconds": 5,
-  "max_endpoint_seconds": 75,
+  "max_endpoint_seconds": 300,
   "latency_threshold_ms": 1500,
   "services": [
     {
@@ -49,6 +49,58 @@
       "kind": "content",
       "contains": "User-agent",
       "required": false
+    },
+    {
+      "name": "Gemini API",
+      "kind": "gemini",
+      "url": "https://generativelanguage.googleapis.com/v1beta/models/gemini-3.1-flash-lite:generateContent",
+      "required": false
+    },
+    {
+      "name": "Яндекс",
+      "url": "https://yandex.ru/robots.txt",
+      "kind": "content",
+      "contains": "User-agent",
+      "required": false
+    },
+    {
+      "name": "VK",
+      "url": "https://vk.com/robots.txt",
+      "kind": "content",
+      "contains": "User-agent",
+      "required": false
+    },
+    {
+      "name": "Mail.ru",
+      "url": "https://mail.ru/robots.txt",
+      "kind": "content",
+      "contains": "User-agent",
+      "required": false
+    },
+    {
+      "name": "Ozon",
+      "url": "https://www.ozon.ru/",
+      "kind": "head",
+      "required": false
+    },
+    {
+      "name": "Wildberries",
+      "url": "https://www.wildberries.ru/",
+      "kind": "head",
+      "required": false
+    },
+    {
+      "name": "Госуслуги",
+      "url": "https://www.gosuslugi.ru/",
+      "kind": "head",
+      "required": false
+    },
+    {
+      "name": "MAX",
+      "url": "https://max.ru/",
+      "kind": "head",
+      "required": false
     }
-  ]
+  ],
+  "include_banks": true
 }

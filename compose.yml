@@ -13,7 +13,8 @@ services:
       CHECK_CONFIG_DIR: /config
       CHECK_STATE_DIR: /var/lib/vpn-checker
       CHECK_WORKERS: ${CHECK_WORKERS:-6}
-      CHECK_INTERVAL_SECONDS: ${CHECK_INTERVAL_SECONDS:-900}
+      GEMINI_API_KEY: ${GEMINI_API_KEY:-}
+      CHECK_INTERVAL_SECONDS: ${CHECK_INTERVAL_SECONDS:-10800}
       INCIDENT_AFTER_CYCLES: ${INCIDENT_AFTER_CYCLES:-1}
       HISTORY_RETENTION_DAYS: ${HISTORY_RETENTION_DAYS:-0}
       REPORT_TIMEZONE: ${REPORT_TIMEZONE:-Europe/Moscow}
@@ -70,28 +71,10 @@ services:
       - prometheus_data:/prometheus
     networks: [observability]
 
-  grafana:
-    image: grafana/grafana:13.3.2
-    restart: unless-stopped
-    environment:
-      GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_ADMIN_PASSWORD:?Set GRAFANA_ADMIN_PASSWORD in .env}
-      GF_USERS_ALLOW_SIGN_UP: "false"
-      GF_ANALYTICS_REPORTING_ENABLED: "false"
-      GF_ANALYTICS_CHECK_FOR_UPDATES: "false"
-      GF_DASHBOARDS_DEFAULT_HOME_DASHBOARD_PATH: /var/lib/grafana/dashboards/vpn-checker.json
-    ports:
-      - "127.0.0.1:${GRAFANA_PORT:-3000}:3000"
-    volumes:
-      - grafana_data:/var/lib/grafana
-      - ./monitoring/grafana/provisioning:/etc/grafana/provisioning:ro
-      - ./monitoring/grafana/dashboards:/var/lib/grafana/dashboards:ro
-    networks: [observability]
-
 volumes:
   subscription_cache:
   postgres_data:
   prometheus_data:
-  grafana_data:
 
 networks:
   database:

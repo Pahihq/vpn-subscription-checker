@@ -21,6 +21,7 @@ from .notifications import NotificationSettings
 from .store import Store
 from .telegram import Telegram, TelegramError, command_reply, report, scheduled_report
 
+DEFAULT_INTERVAL = 3 * 60 * 60
 LOG = logging.getLogger('vpn-checker')
 
 
@@ -67,7 +68,7 @@ def _next_slot(anchor, now, period):
 
 
 def monitor(store, config, settings, cache, xray, bot, state, stop, once):
-    interval = env_int('CHECK_INTERVAL_SECONDS', 900, 30, 86400)
+    interval = env_int('CHECK_INTERVAL_SECONDS', DEFAULT_INTERVAL, 30, 86400)
     workers = env_int('CHECK_WORKERS', 6, 1, 32)
     incidents_after = env_int('INCIDENT_AFTER_CYCLES', 1, 1, 20)
     retention = env_int('HISTORY_RETENTION_DAYS', 0, 0, 3650)
@@ -189,7 +190,7 @@ def main():
         config = Path(os.getenv('CHECK_CONFIG_DIR', 'config'))
         settings = read_settings(config)
         bot = bot_from_env()
-        interval = env_int('CHECK_INTERVAL_SECONDS', 900, 30, 86400)
+        interval = env_int('CHECK_INTERVAL_SECONDS', DEFAULT_INTERVAL, 30, 86400)
         port = env_int('METRICS_PORT', 9808, 1, 65535)
         if args.validate:
             LOG.info('Проверено: %d подписок, %d сервисов', len(settings[0]), len(settings[1]['services']))

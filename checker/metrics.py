@@ -1,3 +1,4 @@
+import gzip
 import json
 import time
 from collections import Counter
@@ -82,6 +83,10 @@ def http_metrics(address, port, state, interval):
 
         def respond(self, status, content_type, body):
             self.send_response(status)
+            if len(body) >= 4096 and 'gzip' in self.headers.get('Accept-Encoding', '').lower().replace(' ', '').split(','):
+                body = gzip.compress(body, compresslevel=1)
+                self.send_header('Content-Encoding', 'gzip')
+            self.send_header('Vary', 'Accept-Encoding')
             self.send_header('Content-Type', content_type)
             self.send_header('Content-Length', str(len(body)))
             self.send_header('Cache-Control', 'no-store')
@@ -140,7 +145,7 @@ def http_metrics(address, port, state, interval):
                     body = json.dumps(notifications.snapshot()).encode()
                 elif path == '/api/status':
                     content_type = 'application/json; charset=utf-8'
-                    body = json.dumps(web_snapshot(state, interval), ensure_ascii=False).encode()
+                    body = json.dumps(web_snapshot(state, interval), ensure_ascii=False, separators=(',', ':')).encode()
                 else:
                     filename, content_type = {
                         '/': ('index.html', 'text/html; charset=utf-8'),

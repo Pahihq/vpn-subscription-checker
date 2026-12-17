@@ -264,7 +264,7 @@ def _read_exact(sock: socket.socket, size: int) -> bytes:
 
 
 @contextmanager
-def xray_session(endpoint: Endpoint, binary: str):
+def xray_session(endpoint: Endpoint, binary: str, routing=None):
     if endpoint.error or not endpoint.outbound or endpoint.protocol not in {"vless", "vmess", "trojan", "shadowsocks", "hysteria"} or endpoint.outbound.get("protocol") != endpoint.protocol:
         raise XrayConfigError("Invalid endpoint configuration")
     process = None
@@ -277,7 +277,16 @@ def xray_session(endpoint: Endpoint, binary: str):
                     reservation.bind(("127.0.0.1", 0))
                     port = reservation.getsockname()[1]
                 username, password = secrets.token_hex(16), secrets.token_hex(32)
-                config = {"log": {"loglevel": "none"}, "inbounds": [{"listen": "127.0.0.1", "port": port, "protocol": "socks", "settings": {"auth": "password", "accounts": [{"user": username, "pass": password}], "udp": False}}], "outbounds": [endpoint.outbound]}
+                outbounds = [endpoint.outbound]
+                if routing:
+                    rules, default_direct = routing
+                    proxy = dict(endpoint.outbound, tag="proxy")
+                    direct = {"protocol": "freedom", "tag": "direct"}
+                    outbounds = [direct, proxy] if default_direct else [proxy, direct]
+                    outbounds.append({"protocol": "blackhole", "tag": "block"})
+                config = {"log": {"loglevel": "none"}, "inbounds": [{"listen": "127.0.0.1", "port": port, "protocol": "socks", "settings": {"auth": "password", "accounts": [{"user": username, "pass": password}], "udp": False}}], "outbounds": outbounds}
+                if routing:
+                    config["routing"] = rules
                 fd = os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
                 with os.fdopen(fd, "w", encoding="utf-8") as f:
                     json.dump(config, f, ensure_ascii=False)

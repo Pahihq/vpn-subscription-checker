@@ -70,11 +70,28 @@ def read_settings(directory: Path) -> tuple[list[Subscription], dict]:
             raise ValueError(f'Некорректная запись подписки №{index}') from None
         seen.add(name)
         subscriptions.append(Subscription(name, url, country, agent, allow_empty))
+    return subscriptions, read_checks(directory)
+
+
+def read_checks(directory: Path) -> dict:
     try:
-        checks = validate_checks(json.loads((directory / 'services.json').read_text(encoding='utf-8-sig')))
+        raw = json.loads((directory / 'services.json').read_text(encoding='utf-8-sig'))
+        if not isinstance(raw, dict) or not isinstance(raw.get('include_banks', False), bool):
+            raise ValueError
+        if raw.get('include_banks'):
+            banks = json.loads((directory / 'banks.json').read_text(encoding='utf-8-sig'))
+            if not isinstance(banks, dict) or not 1 <= len(banks) <= 512:
+                raise ValueError
+            services = raw.setdefault('services', [])
+            if not isinstance(services, list):
+                raise ValueError
+            for name, host in banks.items():
+                if not re.fullmatch(r'(?:[a-z0-9-]+[.])+[a-z0-9-]+', host):
+                    raise ValueError
+                services.append(dict(name=name, kind='head', url=f'https://{host}/'))
+        return validate_checks(raw)
     except (OSError, ValueError, TypeError):
-        raise ValueError('Некорректный файл services.json') from None
-    return subscriptions, checks
+        raise ValueError('Проверьте services.json и banks.json') from None
 
 
 def fetch_subscription(subscription: Subscription) -> bytes:

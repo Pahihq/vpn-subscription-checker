@@ -1,3 +1,4 @@
+import gzip
 import json
 import tempfile
 import time
@@ -100,6 +101,15 @@ class HTTPTests(unittest.TestCase):
         self.assertEqual(status, 200)
         self.assertEqual(json.loads(body)['cycle']['results'][0]['name'], '<script>alert(1)</script>')
         self.assertNotIn(b'private', body)
+
+    def test_large_snapshot_compression(self):
+        self.state['cycle']['results'] *= 50
+        _, _, plain = self.request('/api/status')
+        _, headers, body = self.request('/api/status', headers={'Accept-Encoding': 'gzip, br'})
+        self.assertEqual(headers['Content-Encoding'], 'gzip')
+        self.assertEqual(gzip.decompress(body), plain)
+        self.assertLess(len(body), len(plain))
+        self.assertNotIn('Content-Encoding', self.request('/api/status', headers={'Accept-Encoding': 'gzip;q=0'})[1])
 
     def test_live_snapshot_and_existing_metrics_health_routes(self):
         self.state['cycle']['results'][0]['status'] = 'OFFLINE'
