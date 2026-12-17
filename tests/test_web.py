@@ -201,8 +201,20 @@ class HTTPTests(unittest.TestCase):
         self.assertEqual(self.request('/api/check', method='POST', body='{"target":null}', headers=headers)[0], 409)
         self.control.finish()
         self.assertEqual(post({'action': 'delete', 'id': 'primary'})[0], 200)
-        self.assertEqual(post({'action': 'reset', 'field': 'subscriptions'})[0], 200)
-        self.assertEqual(len(self.control.snapshot()['subscriptions']), 1)
+        self.assertEqual(post({'action': 'reset', 'field': 'subscriptions'})[0], 400)
+        self.assertEqual(len(self.control.snapshot()['subscriptions']), 0)
+
+    def test_add_first_subscription_without_legacy_file(self):
+        with tempfile.TemporaryDirectory() as directory:
+            config = Path(directory) / 'config'
+            config.mkdir()
+            state = Path(directory) / 'state'
+            state.mkdir()
+            (config / 'services.json').write_text('{"services": []}')
+            control = Control(config, state, 900)
+            snapshot = control.update({'action': 'add', 'id': 'first',
+                                       'url': 'https://example.com/token'})
+            self.assertEqual([item['id'] for item in snapshot['subscriptions']], ['first'])
 
     def test_control_rejects_invalid_routing(self):
         headers = {'Content-Type': 'application/json', 'X-VPN-Monitor': '1'}

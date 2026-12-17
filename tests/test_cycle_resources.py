@@ -37,6 +37,13 @@ class CycleResources(unittest.TestCase):
         self.assertEqual(len(checks['bank_names']), 15)
         self.assertEqual(len(checks['services']), 50)
 
+    def test_missing_subscription_file_starts_empty(self):
+        with tempfile.TemporaryDirectory() as directory:
+            config = Path(directory)
+            (config / 'services.json').write_text('{"services": []}')
+            subs, _ = read_settings(config)
+            self.assertEqual(subs, [])
+
     def test_cache_scoped_to_ip_and_expires(self):
         location = _location(b'{"latitude":0,"longitude":15,"country_iso":"DE","asn":1234,"asn_org":"ISP"}')
         self.assertEqual(location['asn'], 'AS1234')

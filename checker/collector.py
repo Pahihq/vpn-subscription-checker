@@ -38,11 +38,15 @@ def read_settings(directory: Path, overrides=None) -> tuple[list[Subscription], 
         raw = overrides['subscriptions']
         subscriptions = [] if raw == [] else validate_subscriptions(raw)
     else:
-        try:
-            raw = json.loads((directory / 'subscriptions.json').read_text(encoding='utf-8-sig'))
-        except (OSError, ValueError):
-            raise ValueError('Не удалось прочитать subscriptions.json') from None
-        subscriptions = validate_subscriptions(raw)
+        path = directory / 'subscriptions.json'
+        if not path.exists():
+            subscriptions = []
+        else:
+            try:
+                raw = json.loads(path.read_text(encoding='utf-8-sig'))
+            except (OSError, ValueError):
+                raise ValueError('Не удалось прочитать subscriptions.json') from None
+            subscriptions = validate_subscriptions(raw)
     return subscriptions, read_checks(directory, overrides)
 
 

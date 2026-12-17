@@ -90,7 +90,7 @@ class Control:
             elif op == 'routing' and 'profile' in value:
                 data['routing'] = editable_profile(value['profile'])
                 validate_rules(data['routing'])
-            elif op == 'reset' and value.get('field') in ('subscriptions', 'interval', 'routing'):
+            elif op == 'reset' and value.get('field') in ('interval', 'routing'):
                 data.pop(value['field'], None)
             elif op in ('add', 'edit', 'delete'):
                 subs, _ = self.settings()
