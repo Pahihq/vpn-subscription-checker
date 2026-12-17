@@ -21,7 +21,7 @@ class ServiceProfiles(unittest.TestCase):
     def test_catalogue(self):
         for name in ("Ozon", "Wildberries", "Госуслуги", "MAX", "ПАО Сбербанк", 'АО "ТБанк"'):
             self.assertEqual(self.services[name]["kind"], "head")
-        self.assertGreaterEqual(len(self.services), 308)
+        self.assertEqual(sum(s["kind"] == "head" for s in self.services.values()), 15 + 4)
         self.assertIsNone(self.checks["routing"])
 
     def test_gemini(self):
