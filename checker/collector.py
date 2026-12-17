@@ -6,12 +6,13 @@ import re
 import shutil
 import subprocess
 import tempfile
+import time
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from pathlib import Path
 from urllib.parse import urlsplit
 
-from .probe import check_endpoint, validate_checks
+from .probe import check_endpoint, location_fields, validate_checks, transfer_limit
 from .xray import Endpoint, parse_subscription
 
 LOG = logging.getLogger(__name__)
@@ -31,11 +32,21 @@ class Subscription:
         return hashlib.sha256(self.url.encode()).digest()
 
 
-def read_settings(directory: Path) -> tuple[list[Subscription], dict]:
-    try:
-        raw = json.loads((directory / 'subscriptions.json').read_text(encoding='utf-8-sig'))
-    except (OSError, ValueError):
-        raise ValueError('Не удалось прочитать subscriptions.json') from None
+def read_settings(directory: Path, overrides=None) -> tuple[list[Subscription], dict]:
+    overrides = overrides or {}
+    if 'subscriptions' in overrides:
+        raw = overrides['subscriptions']
+        subscriptions = [] if raw == [] else validate_subscriptions(raw)
+    else:
+        try:
+            raw = json.loads((directory / 'subscriptions.json').read_text(encoding='utf-8-sig'))
+        except (OSError, ValueError):
+            raise ValueError('Не удалось прочитать subscriptions.json') from None
+        subscriptions = validate_subscriptions(raw)
+    return subscriptions, read_checks(directory, overrides)
+
+
+def validate_subscriptions(raw) -> list[Subscription]:
     if not isinstance(raw, list) or not raw or len(raw) > 64:
         raise ValueError('subscriptions.json должен содержать от 1 до 64 подписок')
     subscriptions = []
@@ -70,14 +81,18 @@ def read_settings(directory: Path) -> tuple[list[Subscription], dict]:
             raise ValueError(f'Некорректная запись подписки №{index}') from None
         seen.add(name)
         subscriptions.append(Subscription(name, url, country, agent, allow_empty))
-    return subscriptions, read_checks(directory)
+    return subscriptions
 
 
-def read_checks(directory: Path) -> dict:
+def read_checks(directory: Path, overrides=None) -> dict:
+    transfer_limit()  # Validate the bandwidth setting before starting any probes.
     try:
         raw = json.loads((directory / 'services.json').read_text(encoding='utf-8-sig'))
         if not isinstance(raw, dict) or not isinstance(raw.get('include_banks', False), bool):
             raise ValueError
+        if overrides and 'routing' in overrides:
+            raw['routing'] = overrides['routing']
+        banks = {}
         if raw.get('include_banks'):
             banks = json.loads((directory / 'banks.json').read_text(encoding='utf-8-sig'))
             if not isinstance(banks, dict) or not 1 <= len(banks) <= 512:
@@ -89,7 +104,9 @@ def read_checks(directory: Path) -> dict:
                 if not re.fullmatch(r'(?:[a-z0-9-]+[.])+[a-z0-9-]+', host):
                     raise ValueError
                 services.append(dict(name=name, kind='head', url=f'https://{host}/'))
-        return validate_checks(raw)
+        checks = validate_checks(raw)
+        checks['bank_names'] = [name.strip() for name in banks]
+        return checks
     except (OSError, ValueError, TypeError):
         raise ValueError('Проверьте services.json и banks.json') from None
 
@@ -102,7 +119,7 @@ def fetch_subscription(subscription: Subscription) -> bytes:
             [shutil.which('curl') or 'curl', '-q', '--config', '-', '--globoff', '--noproxy', '*', '--silent', '--fail',
              '--location', '--max-redirs', '4', '--proto', '=https', '--proto-redir', '=https',
              '--connect-timeout', '5', '--max-time', '20', '--max-filesize', str(FEED_LIMIT),
-             '--user-agent', subscription.user_agent],
+             '--user-agent', subscription.user_agent, *transfer_limit()],
             input=f'url = "{url}"\n'.encode('ascii'),
             stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=22, check=True,
         )
@@ -163,7 +180,7 @@ def refresh(subscription: Subscription, cache: Path) -> tuple[bool, list[Endpoin
 
 def run_cycle(
     subscriptions: list[Subscription], checks: dict, cache: Path, workers: int, xray_binary: str,
-    stop,
+    stop, target=None,
 ) -> tuple[dict[str, bool], list[dict]]:
     def fetch(sub):
         return refresh(sub, cache) if not stop.is_set() else (False, [])
@@ -173,14 +190,20 @@ def run_cycle(
 
     refreshed = {}
     with ThreadPoolExecutor(max_workers=workers) as pool:
-        requests = [(sub, pool.submit(fetch, sub)) for sub in subscriptions]
+        requests = [(sub, pool.submit(fetch, sub)) for sub in subscriptions
+                    if target is None or sub.name == target.partition('/')[0]]
+        jobs = {}
         probes = []
         for sub, request in requests:
             fresh, endpoints = request.result()
             refreshed[sub.name] = fresh
             for endpoint in endpoints:
-                job = pool.submit(probe, endpoint)
-                probes.append((sub, endpoint, job))
+                if target is not None and target != f'{sub.name}/{endpoint.key}':
+                    continue
+                # key is the hash of the full outbound, independent of its subscription label.
+                if endpoint.key not in jobs:
+                    jobs[endpoint.key] = pool.submit(probe, endpoint)
+                probes.append((sub, endpoint, jobs[endpoint.key]))
 
         results = []
         for sub, endpoint, job in probes:
@@ -198,6 +221,51 @@ def run_cycle(
                 **result, 'subscription': sub.name, 'key': endpoint.key, 'name': endpoint.name,
                 'server': endpoint.server, 'protocol': endpoint.protocol, 'transport': endpoint.transport,
                 'security': endpoint.security, 'country': endpoint.country or sub.country,
+                'routed_locally': bool(checks.get('routing') and (
+                    checks['routing'][1] or any(rule.get('outboundTag') in ('direct', 'block')
+                                                for rule in checks['routing'][0].get('rules', []))
+                )),
                 'fresh': refreshed[sub.name],
             })
+    _cache_locations(cache, results)
     return refreshed, results
+
+
+def _cache_locations(cache, results):
+    # A missing second IP response can reuse prior metadata for this exact exit IP.
+    path = cache / 'locations.json'
+    now = int(time.time())
+    try:
+        stored = json.loads(path.read_text(encoding='utf-8'))
+        entries = {ip: {'at': entry['at'], **location_fields(entry)} for ip, entry in stored.items()
+                   if isinstance(entry, dict) and type(entry.get('at')) is int
+                   and 0 <= now - entry['at'] < 7 * 86400}
+    except (OSError, ValueError, AttributeError, RecursionError):
+        entries = {}
+    fields = ('latitude', 'longitude', 'geo_country', 'asn', 'asn_org')
+    # A partial response must not erase known coordinates or extend their TTL.
+    updates = {}
+    for row in results:
+        ip = row.get('exit_ip')
+        if ip and (location := location_fields(row)):
+            updates.setdefault(ip, {}).update(location)
+    for ip, values in updates.items():
+        old = entries.get(ip, {})
+        if old.get('asn') and values.get('asn') not in (None, old['asn']):
+            old.pop('asn_org', None)
+        if old.get('geo_country') and values.get('geo_country') not in (None, old['geo_country']):
+            old.pop('latitude', None)
+            old.pop('longitude', None)
+        if old.keys() - values.keys() <= {'at'}:
+            old['at'] = now
+        entries[ip] = {**old, **values}
+    for row in results:
+        entry = entries.get(row.get('exit_ip'), {})
+        for key in fields:
+            row[key] = entry.get(key)
+    if updates or (not entries and path.exists()):
+        recent = sorted(entries, key=lambda ip: entries[ip]['at'], reverse=True)[:4096]
+        try:
+            write_cache(path, json.dumps({ip: entries[ip] for ip in recent}).encode())
+        except OSError:
+            LOG.warning('Не удалось сохранить кеш геолокации')

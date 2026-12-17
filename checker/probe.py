@@ -94,7 +94,42 @@ def validate_checks(raw):
                 latency_threshold_ms=threshold, max_endpoint_seconds=budget, services=normalized)
 
 
-def _curl(url, proxy, timeout, media=False, dns=False, max_body_bytes=MAX_BODY, gemini_key=None, head=False):
+def transfer_limit():
+    """Rate per curl transfer, in KiB/s. Zero explicitly disables throttling."""
+    value = os.getenv("CHECK_RATE_KIB", "512")
+    if not re.fullmatch(r"[0-9]{1,6}", value):
+        raise ValueError("CHECK_RATE_KIB must be 0..999999")
+    return ["--limit-rate", f"{int(value)}K"] if int(value) else []
+
+
+def _location(body):
+    try:
+        return location_fields(json.loads(body))
+    except (ValueError, RecursionError):
+        return {}
+
+
+def location_fields(data):
+    """Allow only public location fields from the IP provider or disk cache."""
+    if not isinstance(data, dict):
+        return {}
+    result = {}
+    lat, lon = data.get("latitude"), data.get("longitude")
+    if type(lat) in (float, int) and type(lon) in (float, int) and -90 <= lat <= 90 and -180 <= lon <= 180:
+        result.update(latitude=lat, longitude=lon)
+    country = data.get("country_iso", data.get("geo_country"))
+    if isinstance(country, str) and re.fullmatch("[A-Z]{2}", country):
+        result["geo_country"] = country
+    asn = str(data.get("asn", "")).upper()
+    if re.fullmatch(r"(AS)?[0-9]{1,10}", asn):
+        result["asn"] = "AS" + asn.removeprefix("AS")
+    org = data.get("asn_org")
+    if isinstance(org, str) and org.isprintable() and "://" not in org:
+        result["asn_org"] = org[:128]
+    return result
+
+
+def _curl(url, proxy, timeout, media=False, dns=False, max_body_bytes=MAX_BODY, gemini_key=None, head=False, bypass_rate_limit=False):
     # -q must be first: ignore curlrc. Explicit empty noproxy defeats both
     # NO_PROXY and no_proxy, including wildcard values inherited from the host.
     with tempfile.TemporaryDirectory() as directory:
@@ -106,6 +141,8 @@ def _curl(url, proxy, timeout, media=False, dns=False, max_body_bytes=MAX_BODY, 
                "--connect-timeout", str(timeout), "--max-filesize", str(max_body_bytes),
                "--dump-header", headers_path,
                "--output", body_path, "--write-out", "%{json}"]
+        if not bypass_rate_limit:
+            cmd += transfer_limit()
         if head:
             cmd += ["--head"]
         if media:
@@ -161,7 +198,7 @@ def _ip(body):
             data = body.decode("utf-8").strip()
         candidate = data.get("ip") if isinstance(data, dict) else data
         return str(ipaddress.ip_address(candidate)) if isinstance(candidate, str) else None
-    except (ValueError, TypeError, UnicodeDecodeError):
+    except (ValueError, TypeError, RecursionError):
         return None
 
 
@@ -237,21 +274,30 @@ def _dns(host, proxy, timeout, doh_url, deadline):
                 if answer.get("type") == record_type:
                     ipaddress.ip_address(answer["data"])
                     return "OK", True
-        except (ValueError, AttributeError, KeyError, TypeError):
+        except (ValueError, AttributeError, KeyError, TypeError, RecursionError):
             return "INVALID RESPONSE", True
     return "NO ANSWER", evidence
 
 
 def _gemini_status(code, body):
-    text = body.decode("utf-8", "replace").casefold()
+    text = body.decode("utf-8", "replace")
+    try:
+        payload = json.loads(body)
+    except (ValueError, RecursionError):
+        payload = None
+    if isinstance(payload, dict) and isinstance(payload.get("error"), dict):
+        message = payload["error"].get("message")
+        if isinstance(message, str):
+            text = message
+    text = " ".join(text.casefold().split())
     if re.search(r"(location|country|region).{0,55}(not supported|unsupported|unavailable)|"
                  r"(not available|unavailable|isn.t available).{0,50}(country|region|location)|"
                  r"недоступ.{0,45}(стране|регионе)|(страна|регион).{0,30}не поддерж", text):
         return "RESTRICTED"
-    if code != 200:
+    if code != 200 or (isinstance(payload, dict) and payload.get("error")):
         return "FAILED"
     try:
-        candidate = json.loads(body)["candidates"][0]
+        candidate = payload["candidates"][0]
         parts = candidate["content"]["parts"]
         reply = "".join(part["text"] for part in parts if not part.get("thought"))
         if candidate.get("finishReason", "STOP") == "STOP" and reply.strip() == "OK":
@@ -298,7 +344,7 @@ def _service(service, proxy, timeout, deadline, doh_url=DEFAULT_DOH_URL):
                     value = value[part]
                 if value != service["json_equals"]:
                     status = "INVALID RESPONSE"
-            except (ValueError, KeyError, TypeError, IndexError):
+            except (ValueError, KeyError, TypeError, IndexError, RecursionError):
                 status = "INVALID RESPONSE"
     timing = _timings(metrics)
     connection = _connection(metrics, error)
@@ -349,6 +395,7 @@ def check_endpoint(endpoint, checks, xray_binary):
             if not isinstance(proxy, str) or not re.fullmatch(r"socks5h://[0-9a-f]+:[0-9a-f]+@127\.0\.0\.1:[0-9]{1,5}", proxy):
                 raise XrayRuntimeError("invalid proxy")
             observations = []
+            locations = {}
             attempted_providers = set()
             for provider, url in enumerate(checks["ip_urls"], 1):
                 for _ in range(checks["retries"]):
@@ -360,6 +407,8 @@ def check_endpoint(endpoint, checks, xray_binary):
                     code = metrics.get("http_code", 0)
                     ip = _ip(body) if not error and code == 200 else None
                     timings = _timings(metrics)
+                    if ip and urlsplit(url).hostname == "ifconfig.co":
+                        locations[ip] = _location(body)
                     observations.append((ip, code, timings))
                     result["health_checks"].append({"provider": provider, "http_status": code, "status": "OK" if ip else "RESTRICTED" if code in (403, 429) else "INVALID RESPONSE" if code else "FAILED", "timings": timings, "connection": _connection(metrics, error)})
                     if ip or code in (403, 429):
@@ -367,8 +416,13 @@ def check_endpoint(endpoint, checks, xray_binary):
             ips = [item for item in observations if item[0]]
             if ips:
                 result["exit_ip"] = ips[0][0]
+                result.update(locations.get(result["exit_ip"], {}))
                 result["latency_ms"] = ips[0][2]["total_ms"]
             result["services"] = _run_services(checks, proxy, deadline, bool(ips))
+            banks = set(checks.get("bank_names", []))
+            for service in result["services"]:
+                if service["name"] in banks:
+                    service["is_bank"] = True
             traffic_observed = any(
                 check["connection"]["target"] != "UNCONFIRMED" for check in result["health_checks"]
             ) or any(

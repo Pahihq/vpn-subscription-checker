@@ -6,15 +6,32 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import urlsplit
 
+from .control import Busy
 from .telegram import STATUSES
 
 WEB = Path(__file__).with_name('web')
 
 
+ASSETS = {
+    '/': ('index.html', 'text/html; charset=utf-8'),
+    '/app.css': ('app.css', 'text/css; charset=utf-8'),
+    '/app.js': ('app.js', 'text/javascript; charset=utf-8'),
+    '/favicon.svg': ('favicon.svg', 'image/svg+xml'),
+
+    '/manifest.webmanifest': ('manifest.webmanifest', 'application/manifest+json'),
+    '/world.json': ('world.json', 'application/json'),
+}
+for asset, mime in {'js': 'text/javascript', 'css': 'text/css', 'png': 'image/png'}.items():
+    for name in ('analytics.js', 'analytics.css', 'controls.js', 'controls.css', 'sw.js',
+                 'icon-192.png', 'icon-512.png', 'icon-180.png'):
+        if name.endswith('.' + asset):
+            ASSETS['/' + name] = (name, mime)
+
+
 def web_snapshot(state, interval):
     """Expose diagnostic fields only, never configuration or subscription URLs."""
     cycle = state.get('cycle')
-    result_fields = ('key', 'name', 'server', 'protocol', 'transport', 'security', 'country',
+    result_fields = ('latitude', 'longitude', 'geo_country', 'asn', 'asn_org', 'key', 'name', 'server', 'protocol', 'transport', 'security', 'country',
                      'subscription', 'status', 'latency_ms', 'exit_ip', 'attempts', 'detail', 'fresh')
     check_fields = ('name', 'kind', 'status', 'required', 'latency_ms', 'http_status', 'dns')
     timing_fields = ('socks_ms', 'tls_ms', 'http_ms', 'total_ms')
@@ -26,6 +43,9 @@ def web_snapshot(state, interval):
                 'connection': {key: value.get('connection', {}).get(key) for key in connection_fields}}
 
     return {
+        **({'history': state['history']} if 'history' in state else {}),
+        **({'insights': state['insights']} if 'insights' in state else {}),
+        **({'control': state['control'].status()} if 'control' in state else {}),
         'interval_seconds': interval,
         'scan': {key: value.isoformat() if hasattr(value, 'isoformat') else value
                  for key, value in state.get('scan', {}).items() if key in ('running', 'started_at', 'next_at')},
@@ -97,7 +117,7 @@ def http_metrics(address, port, state, interval):
             self.wfile.write(body)
 
         def do_POST(self):
-            if self.path != '/api/notifications':
+            if self.path not in ('/api/notifications', '/api/control', '/api/check'):
                 self.send_error(404)
                 return
             origin = self.headers.get('Origin')
@@ -109,34 +129,54 @@ def http_metrics(address, port, state, interval):
             if self.headers.get_content_type() != 'application/json':
                 self.send_error(415)
                 return
-            notifications = state.get('notifications')
-            if notifications is None:
+            target = state.get('notifications' if self.path == '/api/notifications' else 'control')
+            if target is None:
                 self.send_error(503)
                 return
             try:
                 size = int(self.headers.get('Content-Length', '0'))
-                if not 0 < size <= 1024 or self.headers.get('Transfer-Encoding'):
+                limit = 65536 if self.path == '/api/control' else 1024
+                if not 0 < size <= limit or self.headers.get('Transfer-Encoding'):
                     raise ValueError('Недопустимый размер запроса')
                 self.connection.settimeout(5)
                 value = json.loads(self.rfile.read(size))
-                result = notifications.update(value)
-            except (ValueError, RecursionError):
-                self.respond(400, 'application/json; charset=utf-8', b'{"error":"Invalid notification settings"}')
+                if self.path == '/api/check':
+                    if not isinstance(value, dict) or set(value) != {'target'}:
+                        raise ValueError
+                    result = target.request(value['target'], state.get('cycle'))
+                else:
+                    result = target.update(value)
+                    if self.path == '/api/control':
+                        state['interval'] = target.interval
+            except Busy:
+                self.respond(409, 'application/json', b'{"error":"Busy"}')
+                return
+            except (TypeError, ValueError, RecursionError):
+                self.respond(400, 'application/json; charset=utf-8', b'{"error":"Invalid settings"}')
                 return
             except OSError:
-                self.respond(503, 'application/json; charset=utf-8', b'{"error":"Unable to save notification settings"}')
+                self.respond(503, 'application/json; charset=utf-8', b'{"error":"Unable to save settings"}')
                 return
             self.respond(200, 'application/json; charset=utf-8', json.dumps(result).encode())
 
         def do_GET(self):
             cycle = state.get('cycle')
+            control = state.get('control')
+            seconds = control.interval if control is not None else state.get('interval', interval)
             path = urlsplit(self.path).path
-            if path in ('/', '/app.css', '/app.js', '/favicon.svg', '/api/status', '/api/notifications'):
+            if path in ASSETS or path in ('/api/status', '/api/notifications', '/api/control'):
                 # The UI is local-only; reject DNS rebinding through an unrelated Host.
                 if not self.local_host():
                     self.send_error(403)
                     return
-                if path == '/api/notifications':
+                if path == '/api/control':
+                    try:
+                        body = json.dumps(state['control'].snapshot()).encode()
+                    except (KeyError, OSError, ValueError):
+                        self.send_error(503)
+                        return
+                    content_type = 'application/json; charset=utf-8'
+                elif path == '/api/notifications':
                     notifications = state.get('notifications')
                     if notifications is None:
                         self.send_error(503)
@@ -145,24 +185,19 @@ def http_metrics(address, port, state, interval):
                     body = json.dumps(notifications.snapshot()).encode()
                 elif path == '/api/status':
                     content_type = 'application/json; charset=utf-8'
-                    body = json.dumps(web_snapshot(state, interval), ensure_ascii=False, separators=(',', ':')).encode()
+                    body = json.dumps(web_snapshot(state, seconds), ensure_ascii=False, separators=(',', ':')).encode()
                 else:
-                    filename, content_type = {
-                        '/': ('index.html', 'text/html; charset=utf-8'),
-                        '/app.css': ('app.css', 'text/css; charset=utf-8'),
-                        '/app.js': ('app.js', 'text/javascript; charset=utf-8'),
-                        '/favicon.svg': ('favicon.svg', 'image/svg+xml'),
-                    }[path]
+                    filename, content_type = ASSETS[path]
                     body = (WEB / filename).read_bytes()
                 status = 200
             elif path == '/healthz':
                 age = time.time() - (cycle['finished_at'].timestamp() if cycle else state['started_at'])
-                healthy = age <= 2 * interval
+                healthy = age <= 2 * seconds
                 status, content_type = (200 if healthy else 503), 'text/plain; charset=utf-8'
                 body = b'ok\n' if healthy else b'cycle overdue\n'
             elif path == '/metrics':
                 status, content_type = 200, 'text/plain; version=0.0.4; charset=utf-8'
-                body = exposition(cycle, interval).encode()
+                body = exposition(cycle, seconds).encode()
             else:
                 self.send_error(404)
                 return

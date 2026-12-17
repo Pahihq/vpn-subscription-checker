@@ -10,6 +10,7 @@ from threading import Thread
 from unittest.mock import patch
 
 from checker.metrics import http_metrics, web_snapshot
+from checker.control import Control
 from checker.notifications import NotificationSettings
 
 
@@ -60,6 +61,16 @@ class HTTPTests(unittest.TestCase):
         directory = tempfile.TemporaryDirectory()
         self.addCleanup(directory.cleanup)
         self.settings_path = Path(directory.name) / 'notifications.json'
+        self.config_dir = Path(directory.name) / 'config'
+        self.config_dir.mkdir()
+        (self.config_dir / 'subscriptions.json').write_text(json.dumps([
+            {'id': 'primary', 'url': 'https://private.example/secret-token', 'country': 'DE'}
+        ]))
+        (self.config_dir / 'services.json').write_text(json.dumps({'services': []}))
+        self.control_dir = Path(directory.name) / 'state'
+        self.control_dir.mkdir()
+        self.control = Control(self.config_dir, self.control_dir, 900)
+        self.state['control'] = self.control
         self.state['notifications'] = NotificationSettings(self.settings_path, {
             'enabled': True, 'reports': False, 'incidents_after': 1,
         }, configured=True)
@@ -167,6 +178,38 @@ class HTTPTests(unittest.TestCase):
         self.assertEqual(status, 503)
         self.assertNotIn(b'private path', content)
         self.assertEqual(self.state['notifications'].snapshot(), previous)
+
+    def test_control_endpoints_security_and_private_subscription_urls(self):
+        headers = {'Content-Type': 'application/json', 'X-VPN-Monitor': '1'}
+        status, _, body = self.request('/api/control')
+        self.assertEqual(status, 200)
+        self.assertNotIn(b'secret-token', body)
+        self.assertEqual(self.request('/api/check', method='POST', body='{"target":null}', headers=headers)[0], 200)
+        self.assertEqual(self.request('/api/check', method='POST', body='{}', headers={**headers, 'Origin': 'http://attacker'})[0], 403)
+        self.assertEqual(self.request('/api/control', 'attacker.example')[0], 403)
+
+    def test_control_failure_duplicate_delete_reset_and_interval_restart(self):
+        headers = {'Content-Type': 'application/json', 'X-VPN-Monitor': '1'}
+        post = lambda value: self.request('/api/control', method='POST', body=json.dumps(value), headers=headers)
+        post({'action': 'interval', 'seconds': 600})
+        with patch('checker.control.write_cache', side_effect=OSError('secret path')):
+            self.assertEqual(post({'action': 'interval', 'seconds': 700})[0], 503)
+        self.assertEqual(self.control.interval, 600)
+        restored = Control(self.config_dir, self.control.path.parent, 900)
+        self.assertEqual(restored.interval, 600)
+        self.control.request(None, self.state['cycle'])
+        self.assertEqual(self.request('/api/check', method='POST', body='{"target":null}', headers=headers)[0], 409)
+        self.control.finish()
+        self.assertEqual(post({'action': 'delete', 'id': 'primary'})[0], 200)
+        self.assertEqual(post({'action': 'reset', 'field': 'subscriptions'})[0], 200)
+        self.assertEqual(len(self.control.snapshot()['subscriptions']), 1)
+
+    def test_control_rejects_invalid_routing(self):
+        headers = {'Content-Type': 'application/json', 'X-VPN-Monitor': '1'}
+        status, _, body = self.request('/api/control', method='POST',
+            body=json.dumps({'action': 'routing', 'profile': {'ProxySites': ['bad/path']}}), headers=headers)
+        self.assertEqual(status, 400)
+        self.assertNotIn(b'bad/path', body)
 
 
 if __name__ == '__main__':

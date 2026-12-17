@@ -16,10 +16,12 @@ from psycopg import Error as DatabaseError
 from psycopg.conninfo import make_conninfo
 
 from .collector import read_settings, run_cycle
-from .metrics import http_metrics
+from .control import Control
+from .insights import insights
+from .metrics import http_metrics, web_snapshot
 from .notifications import NotificationSettings
 from .store import Store
-from .telegram import Telegram, TelegramError, command_reply, report, scheduled_report
+from .telegram import Telegram, TelegramError, command_reply, report, scheduled_report, speed_test
 
 DEFAULT_INTERVAL = 3 * 60 * 60
 LOG = logging.getLogger('vpn-checker')
@@ -68,23 +70,30 @@ def _next_slot(anchor, now, period):
 
 
 def monitor(store, config, settings, cache, xray, bot, state, stop, once):
-    interval = env_int('CHECK_INTERVAL_SECONDS', DEFAULT_INTERVAL, 30, 86400)
+    control = state.get('control')
+    interval = control.interval if control else env_int('CHECK_INTERVAL_SECONDS', DEFAULT_INTERVAL, 30, 86400)
+    state['interval'] = interval
     workers = env_int('CHECK_WORKERS', 6, 1, 32)
     incidents_after = env_int('INCIDENT_AFTER_CYCLES', 1, 1, 20)
-    retention = env_int('HISTORY_RETENTION_DAYS', 0, 0, 3650)
+    retention = env_int('HISTORY_RETENTION_DAYS', 90, 0, 3650)
     send_reports = env_flag('TELEGRAM_REPORTS', False)
     zone = ZoneInfo(os.getenv('REPORT_TIMEZONE', 'Europe/Moscow'))
     period = timedelta(seconds=interval)
     latest = store.latest()
     state['cycle'] = latest
+    state['insights'] = insights(latest['results'] if latest else [])
+    if control:
+        state['history'] = store.history()
     now = _utcnow()
     scheduled = min(latest['next_at'], now + period) if latest and not once else now
+    if control and latest and not once and 'interval' in control.data:
+        scheduled = latest['started_at'] + period
     state['scan'] = dict(running=False, next_at=scheduled)
     # UTC epoch boundaries are independent of scan scheduling and /check.  A new
     # installation starts at the next boundary; a restart catches up once.
     report_cursor = None
     next_poll = next_send = 0.0
-    job = None
+    job = speed = target = daily_date = None
     with ThreadPoolExecutor(max_workers=1) as executor:
         while not stop.is_set():
             preferences = state['notifications'].snapshot() if 'notifications' in state else {
@@ -93,14 +102,65 @@ def monitor(store, config, settings, cache, xray, bot, state, stop, once):
             enabled = preferences['enabled']
             send_reports = preferences['reports']
             incidents_after = preferences['incidents_after']
+            if control and interval != control.interval:
+                interval = state['interval'] = control.interval
+                period = timedelta(seconds=interval)
+                scheduled = _utcnow() + period
+                state['scan'] = dict(state['scan'], next_at=scheduled)
+                report_cursor = None
             if bot and enabled and send_reports and not once:
+                today = _utcnow()
+                if control and today.astimezone(zone).date() != daily_date:
+                    store.daily_report(today, True)
+                    daily_date = today.astimezone(zone).date()
                 if report_cursor is None:
                     now = _utcnow()
                     report_cursor = store.report_cursor(int(now.timestamp()) // interval * interval)
             else:
                 report_cursor = None
+            if speed is not None and speed.done():
+                try:
+                    message = speed.result()
+                except Exception:
+                    message = 'Не удалось измерить скорость.'
+                store.enqueue_message(message)
+                speed = None
+            if job is not None and job.done() and target:
+                try:
+                    _, rows = job.result()
+                except Exception as error:
+                    LOG.warning('Проверка узла завершилась ошибкой: %s', type(error).__name__)
+                    control.finish({'target': target, 'error': 'Не удалось проверить узел.'})
+                    job = target = None
+                    state['scan'] = dict(running=False, next_at=scheduled)
+                    continue
+                finished = _utcnow()
+                # A spot check never replaces a complete cycle or advances incident counters.
+                sample = dict(started_at=started_at, finished_at=finished, next_at=scheduled,
+                              subscriptions={}, results=rows)
+                public = web_snapshot({'cycle': sample}, interval)['cycle']['results']
+                control.finish(dict(target=target, at=finished.isoformat(), row=public[0] if public else None))
+                job = target = None
+                state['scan'] = dict(running=False, next_at=scheduled)
             if job is not None and job.done():
-                refreshed, results = job.result()
+                try:
+                    refreshed, results = job.result()
+                except Exception as error:
+                    LOG.warning('Цикл завершился ошибкой: %s', type(error).__name__)
+                    if control:
+                        control.finish({'error': 'Цикл проверки завершился ошибкой.'})
+                    job = None
+                    if once:
+                        raise RuntimeError('Цикл проверки завершился ошибкой.') from None
+                    finished_at = _utcnow()
+                    scheduled = _next_slot(anchor, finished_at, period) if finished_at >= scheduled else scheduled
+                    state['scan'] = dict(running=False, next_at=scheduled)
+                    continue
+                if stop.is_set():
+                    if control:
+                        control.finish()
+                    job = target = None
+                    break
                 finished_at = _utcnow()
                 scheduled = _next_slot(anchor, finished_at, period) if finished_at >= scheduled else scheduled
                 latest = dict(started_at=started_at, finished_at=finished_at, next_at=scheduled,
@@ -109,7 +169,11 @@ def monitor(store, config, settings, cache, xray, bot, state, stop, once):
                 store.record_cycle(started_at, finished_at, scheduled, refreshed, results, summary,
                                    incidents_after=incidents_after, notify=bot is not None and enabled,
                                    retention_days=retention, fresh=True)
+                if control:
+                    state['history'] = store.history()
+                    control.finish()
                 state['cycle'] = latest
+                state['insights'] = insights(results)
                 state['scan'] = dict(running=False, next_at=scheduled)
                 job = None
                 LOG.info('Цикл завершён: %d узлов, %d/%d подписок обновлено, %.1f с', len(results),
@@ -118,15 +182,18 @@ def monitor(store, config, settings, cache, xray, bot, state, stop, once):
                     return
 
             now = _utcnow()
-            if job is None and now >= scheduled:
-                try:
-                    settings = read_settings(config)
-                except ValueError as error:
-                    LOG.warning('Конфигурация: %s. Используется предыдущая версия', error)
-                started_at = now
-                anchor = scheduled
-                job = executor.submit(run_cycle, *settings, cache, workers, xray, stop)
-                state['scan'] = dict(running=True, started_at=started_at, next_at=scheduled)
+            if job is None and speed is None:
+                due = now >= scheduled
+                target = control.take(due) if control else ('' if due else None)
+                if target is not None:
+                    try:
+                        settings = control.settings() if control else read_settings(config)
+                    except ValueError as error:
+                        LOG.warning('Конфигурация: %s. Используется предыдущая версия', error)
+                    started_at = now
+                    anchor = scheduled if due else now
+                    job = executor.submit(run_cycle, *settings, cache, workers, xray, stop, target or None)
+                    state['scan'] = dict(running=True, started_at=started_at, next_at=scheduled)
 
             if report_cursor is not None:
                 slot = int(now.timestamp()) // interval * interval
@@ -146,15 +213,25 @@ def monitor(store, config, settings, cache, xray, bot, state, stop, once):
                         command = bot.command(update)
                         if command:
                             verb, argument = command
-                            if verb == '/check':
-                                if job is None:
+                            if verb == '/speed':
+                                if job is not None or speed is not None:
+                                    response = 'Дождитесь окончания текущей проверки.'
+                                else:
+                                    try:
+                                        current = control.settings() if control else settings
+                                        speed = executor.submit(speed_test, argument, latest, current, cache, xray)
+                                        response = 'Измеряю скорость загрузки…'
+                                    except ValueError:
+                                        response = 'Проверьте настройки подписок.'
+                            elif verb == '/check':
+                                if job is None and speed is None:
                                     scheduled = _utcnow()
                                     state['scan'] = dict(running=False, next_at=scheduled)
                                     response = 'Внеплановая проверка поставлена в очередь.'
                                 else:
                                     response = 'Проверка уже выполняется.'
                             else:
-                                response = command_reply(verb, argument, latest, store.open_incidents(), zone)
+                                response = command_reply(verb, argument, latest, store.open_incidents(), zone, history=state.get('history', []))
                         store.advance_offset(update['update_id'] + 1, response)
                     next_poll = time.monotonic() + 3
                 except TelegramError as error:
@@ -188,10 +265,12 @@ def main():
     stop = Event()
     try:
         config = Path(os.getenv('CHECK_CONFIG_DIR', 'config'))
-        settings = read_settings(config)
         bot = bot_from_env()
         interval = env_int('CHECK_INTERVAL_SECONDS', DEFAULT_INTERVAL, 30, 86400)
         port = env_int('METRICS_PORT', 9808, 1, 65535)
+        cache = Path(os.getenv('CHECK_STATE_DIR', 'state'))
+        control = Control(config, cache, interval)
+        settings = control.settings()
         if args.validate:
             LOG.info('Проверено: %d подписок, %d сервисов', len(settings[0]), len(settings[1]['services']))
             return 0
@@ -201,7 +280,6 @@ def main():
             raise ValueError('Требуются исполняемые файлы Xray и curl')
         version = subprocess.run([xray, 'version'], capture_output=True, timeout=5, check=True, text=True)
         LOG.info('%s', version.stdout.splitlines()[0][:120])
-        cache = Path(os.getenv('CHECK_STATE_DIR', 'state'))
         cache.mkdir(mode=0o700, parents=True, exist_ok=True)
         password = os.getenv('POSTGRES_PASSWORD')
         if not password:
@@ -213,7 +291,7 @@ def main():
         )
         for event in (signal.SIGINT, signal.SIGTERM):
             signal.signal(event, lambda *_: stop.set())
-        state = {'started_at': time.time()}
+        state = {'started_at': time.time(), 'control': control}
         state['notifications'] = NotificationSettings(cache / 'notifications.json', {
             'enabled': True, 'reports': env_flag('TELEGRAM_REPORTS', False),
             'incidents_after': env_int('INCIDENT_AFTER_CYCLES', 1, 1, 20),

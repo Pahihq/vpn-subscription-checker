@@ -3,6 +3,8 @@ name: vpn-subscription-checker
 services:
   checker:
     build: .
+    cpus: "${CHECK_CPUS:-2.0}"
+    mem_limit: "${CHECK_MEMORY:-1g}"
     init: true
     restart: unless-stopped
     depends_on:
@@ -12,11 +14,12 @@ services:
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}
       CHECK_CONFIG_DIR: /config
       CHECK_STATE_DIR: /var/lib/vpn-checker
+      CHECK_RATE_KIB: ${CHECK_RATE_KIB:-512}
       CHECK_WORKERS: ${CHECK_WORKERS:-6}
       GEMINI_API_KEY: ${GEMINI_API_KEY:-}
       CHECK_INTERVAL_SECONDS: ${CHECK_INTERVAL_SECONDS:-10800}
       INCIDENT_AFTER_CYCLES: ${INCIDENT_AFTER_CYCLES:-1}
-      HISTORY_RETENTION_DAYS: ${HISTORY_RETENTION_DAYS:-0}
+      HISTORY_RETENTION_DAYS: ${HISTORY_RETENTION_DAYS:-90}
       REPORT_TIMEZONE: ${REPORT_TIMEZONE:-Europe/Moscow}
       TELEGRAM_BOT_TOKEN: ${TELEGRAM_BOT_TOKEN:-}
       TELEGRAM_CHAT_ID: ${TELEGRAM_CHAT_ID:-}

@@ -156,6 +156,60 @@ class MonitorTests(unittest.TestCase):
         self.assertEqual(_next_slot(anchor, anchor + timedelta(minutes=29), period), anchor + 2 * period)
         self.assertEqual(_next_slot(anchor, anchor + 2 * period, period), anchor + 3 * period)
 
+    def test_failed_background_cycle_reschedules_and_finishes_control(self):
+        base = datetime(2026, 12, 4, tzinfo=timezone.utc)
+        class Stop:
+            tick = 0
+            def is_set(self): return self.tick >= 2
+            def wait(self, _): self.tick += 1
+        class Job:
+            def done(self): return True
+            def result(self): raise RuntimeError('secret payload')
+        class Executor:
+            def __init__(self, **kwargs): pass
+            def __enter__(self): return self
+            def __exit__(self, *args): pass
+            def submit(self, *args): return Job()
+        class Store:
+            def latest(self): return None
+            def history(self): return []
+        class Control:
+            interval = 30
+            data = {}
+            def take(self, due): return ''
+            def settings(self): return ([], {})
+            def finish(self, error=None): self.error = error
+        control = Control()
+        state = {'control': control}
+        with patch.dict('os.environ', {'CHECK_INTERVAL_SECONDS':'30'}), \
+             patch('checker.__main__._utcnow', side_effect=lambda: base + timedelta(seconds=31)), \
+             patch('checker.__main__.ThreadPoolExecutor', Executor), \
+             patch('checker.__main__.read_settings', return_value=([], {})):
+            monitor(Store(), None, ([], {}), None, None, None, state, Stop(), False)
+        self.assertEqual(state['scan']['next_at'], base + timedelta(seconds=61))
+        self.assertEqual(control.error, {'error':'Цикл проверки завершился ошибкой.'})
+
+    def test_failed_once_cycle_raises_safe_runtime_error(self):
+        class Stop:
+            def is_set(self): return False
+            def wait(self, _): pass
+        class Job:
+            def done(self): return True
+            def result(self): raise RuntimeError('secret payload')
+        class Executor:
+            def __init__(self, **kwargs): pass
+            def __enter__(self): return self
+            def __exit__(self, *args): pass
+            def submit(self, *args): return Job()
+        class Store:
+            def latest(self): return None
+        with patch.dict('os.environ', {'CHECK_INTERVAL_SECONDS':'30'}), \
+             patch('checker.__main__.ThreadPoolExecutor', Executor), \
+             patch('checker.__main__.read_settings', return_value=([], {})):
+            with self.assertRaisesRegex(RuntimeError, '^Цикл проверки завершился ошибкой\\.$') as caught:
+                monitor(Store(), None, ([], {}), None, None, None, {}, Stop(), True)
+        self.assertNotIn('secret payload', str(caught.exception))
+
     def test_report_and_metrics_come_from_results(self):
         summary = report(self.cycle, timezone.utc)
         self.assertIn('100,0%', summary)

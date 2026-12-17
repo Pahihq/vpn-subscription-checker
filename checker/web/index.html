@@ -8,6 +8,13 @@
   <title>Подключения · VPN Monitor</title>
   <link rel="icon" href="/favicon.svg" type="image/svg+xml">
   <link rel="stylesheet" href="/app.css">
+  <meta name="theme-color" content="#101512">
+  <link rel="manifest" href="/manifest.webmanifest">
+  <link rel="apple-touch-icon" href="/icon-180.png">
+  <link rel="stylesheet" href="/analytics.css">
+  <link rel="stylesheet" href="/controls.css">
+  <script src="/analytics.js" defer></script>
+  <script src="/controls.js" defer></script>
   <script src="/app.js" defer></script>
 </head>
 <body>
@@ -20,7 +27,12 @@
     <div class="workspace"><span class="workspace-mark">X</span><span>Xray infrastructure<small>Мониторинг подключений</small></span></div>
     <nav aria-label="Основная навигация">
       <a href="#nodes" class="nav-link active" data-view="nodes" aria-current="page"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="6" rx="1"/><rect x="3" y="14" width="18" height="6" rx="1"/><path d="M7 7h.01M7 17h.01M16 7h2M16 17h2"/></svg>Подключения<span id="nav-count" class="nav-count">—</span></a>
+      <a href="#matrix" class="nav-link" data-view="matrix"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 3h7v7H3z M14 3h7v7h-7z M3 14h7v7H3z M14 14h7v7h-7z"/></svg>Матрица</a>
+      <a href="#history" class="nav-link" data-view="history"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 3v18h18M6 15l4-5 4 3 6-8"/></svg>История</a>
+      <a href="#map" class="nav-link" data-view="map"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 5l6-2 6 2 6-2v16l-6 2-6-2-6 2z M9 3v16 M15 5v16"/></svg>Карта</a>
       <a href="#subscriptions" class="nav-link" data-view="subscriptions"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m10 13 4-4M8 16l-1 1a4 4 0 0 1-6-6l4-4a4 4 0 0 1 6 0m2 1 1-1a4 4 0 0 1 6 6l-4 4a4 4 0 0 1-6 0" transform="translate(1 0)"/></svg>Подписки<span id="nav-subs" class="nav-count">—</span></a>
+      <a href="#schedule" class="nav-link" data-view="schedule"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M21 12a9 9 0 1 1-18 0 9 9 0 1 1 18 0M12 7v5l3 2"/></svg>Расписание</a>
+      <a href="#routing" class="nav-link" data-view="routing"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 5h10a4 4 0 0 1 0 8H9a3 3 0 0 0 0 6h11M17 16l3 3-3 3M5 3 3 5l2 2"/></svg>Маршруты</a>
       <a href="#notifications" class="nav-link" data-view="notifications"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M18 8a6 6 0 0 0-12 0c0 7-3 7-3 9h18c0-2-3-2-3-9M10 21h4"/></svg>Уведомления</a>
     </nav>
     <div class="sidebar-bottom"><span class="engine-label"><span class="dot neutral" id="engine-dot"></span><span id="engine-state">Подключаемся</span></span><p id="interval">Загрузка расписания…</p><div class="sidebar-foot">VPN Subscription Checker<span>Локальный монитор</span></div></div>
@@ -28,7 +40,8 @@
   <div class="app">
     <header class="topbar"><div class="breadcrumb">Мониторинг <span>/</span> <strong id="breadcrumb">Подключения</strong></div><span class="refresh-note"><span class="dot neutral" id="sync-dot"></span><span id="sync-note">Получение данных</span></span></header>
     <main id="main" tabindex="-1">
-      <div class="page-heading"><div><h1 id="page-title">Подключения</h1><p id="page-description">Доступность узлов и сервисов через VPN.</p></div><button id="refresh" class="button" type="button"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 7v5h-5M4 17v-5h5"/><path d="M6 7a7 7 0 0 1 12-1l2 3M4 15l2 3a7 7 0 0 0 12-1"/></svg><span>Обновить данные</span></button></div>
+      <div class="page-heading"><div><h1 id="page-title">Подключения</h1><p id="page-description">Доступность узлов и сервисов через VPN.</p></div><div class="scan-actions"><button class="button primary" id="check-now" disabled>Проверить сейчас</button><button id="refresh" title="Обновить данные" class="button" type="button"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 7v5h-5M4 17v-5h5"/><path d="M6 7a7 7 0 0 1 12-1l2 3M4 15l2 3a7 7 0 0 0 12-1"/></svg><span>Обновить данные</span></button></div></div>
+      <p class="ctl-note" id="check-feedback" role="status" hidden></p>
       <div id="error" class="notice error" role="alert" hidden></div>
       <div id="stale" class="notice warning" role="status" hidden></div>
       <section class="summary" aria-label="Сводка последней проверки">
@@ -48,7 +61,53 @@
         <div id="empty" class="empty" role="status"><svg viewBox="0 0 48 48" aria-hidden="true"><rect x="8" y="9" width="32" height="12" rx="3"/><rect x="8" y="27" width="32" height="12" rx="3"/><path d="M15 15h.01M15 33h.01M28 15h5M28 33h5"/></svg><h3 id="empty-title">Загружаем результаты</h3><p id="empty-description">Подключаемся к монитору.</p><button id="reset-filters" class="button" type="button" hidden>Сбросить фильтры</button></div>
         <div class="table-foot"><span id="shown-count">Результаты пока не получены</span><span>Задержка — время HTTPS-запроса проверки IP</span></div>
       </section>
-      <section id="subscriptions-view" aria-labelledby="subscriptions-title" hidden><div class="section-heading"><h2 id="subscriptions-title">Источники подключений</h2><p>Состояние последнего обновления</p></div><div id="subscriptions-list" class="subscriptions-list"></div><p class="section-note">При ошибке загрузки проверяются подключения из кеша, если он доступен. Настройки подписок задаются в файле subscriptions.json.</p></section>
+      <section id="matrix-view" aria-label="Сервисы по узлам" hidden></section>
+      <section id="history-view" aria-label="История проверок" hidden></section>
+      <section id="map-view" aria-label="География подключений" hidden></section>
+      <section id="subscriptions-view" aria-labelledby="subscriptions-title" hidden>
+        <div class="section-heading"><h2 id="subscriptions-title">Источники подключений</h2><button class="button primary" id="add-sub">Добавить</button></div>
+        <div id="configured-subs"></div>
+        <form class="ctl-panel" id="sub-form" autocomplete="off" hidden>
+          <h3 id="sub-title">Новая подписка</h3>
+          <div class="ctl-grid">
+            <label>ID подписки<input id="sub-id" required maxlength="48" pattern="[A-Za-z0-9][A-Za-z0-9_\-]{0,47}" placeholder="primary"></label>
+            <label>Страна по умолчанию<input id="sub-country" maxlength="2" pattern="[a-zA-Z]{2}" placeholder="Код из двух букв"></label>
+          </div>
+          <label>Ссылка HTTPS<input id="sub-url" type="password" maxlength="8192" autocomplete="new-password" spellcheck="false" placeholder="https://…" aria-describedby="url-hint"></label>
+          <p id="url-hint" class="ctl-note">Сохранённые ссылки скрыты. При редактировании оставьте поле пустым, чтобы сохранить адрес.</p>
+          <label class="inline"><input id="sub-empty" type="checkbox"> Разрешить пустой ответ с удалением узлов</label>
+          <div class="ctl-actions"><button class="button primary">Сохранить</button><button type="button" class="button" id="cancel-sub">Отмена</button></div>
+        </form>
+        <p class="ctl-note">После первого изменения список хранится в приватном томе вместо subscriptions.json. Новый состав появится после полной проверки.</p>
+        <button class="button" data-reset="subscriptions" hidden>Вернуть список из файла</button>
+        <div class="section-heading"><h2>Последний цикл</h2></div>
+        <div id="subscriptions-list" class="subscriptions-list"></div>
+      </section>
+      <section id="schedule-view" hidden>
+        <form id="schedule-form" class="ctl-panel">
+          <h2>Интервал проверок</h2>
+          <p class="ctl-note">После сохранения отсчёт начнётся заново. Периодические сводки Telegram используют тот же интервал.</p>
+          <div class="ctl-grid">
+            <label>Повторять каждые<input id="period" type="number" min="1" step="1" required></label>
+            <label>Единица времени<select id="unit"><option value="3600">Часы</option><option value="60">Минуты</option><option value="1">Секунды</option></select></label>
+          </div>
+          <p class="ctl-note">От 30 секунд до 24 часов. Частые проверки увеличивают трафик и расход квоты Gemini.</p>
+          <div class="ctl-actions"><button class="button primary">Сохранить расписание</button><button type="button" class="button" data-reset="interval" hidden>Вернуть из .env</button></div>
+        </form>
+      </section>
+      <section id="routing-view" hidden>
+        <form id="route-form" class="ctl-panel">
+          <div class="ctl-grid">
+            <label>Остальной трафик<select id="route-default"><option value="off">Всё через VPN без правил</option><option value="proxy">Через VPN</option><option value="direct">Напрямую</option></select></label>
+            <label>Разрешение доменов<select id="strategy"><option>AsIs</option><option>IPIfNonMatch</option><option>IPOnDemand</option></select></label>
+          </div>
+          <p class="ctl-note">IP-проверки и DoH всегда идут через VPN. Приоритет правил — блокировка, VPN, прямой выход. При прямом выходе сайт увидит IP хоста.</p>
+          <div id="rules"></div>
+          <div class="ctl-actions"><button id="add-rule" class="button" type="button">Добавить правило</button><button id="import-route" class="button" type="button">Вставить ссылку Happ</button></div>
+          <div class="ctl-actions"><button class="button primary">Сохранить маршруты</button><button type="button" class="button" data-reset="routing" hidden>Вернуть из файла</button></div>
+        </form>
+      </section>
+      <p class="ctl-note" role="status" id="ctl-feedback" hidden></p>
       <section id="notifications-view" aria-labelledby="notifications-title" hidden>
         <div class="section-heading"><h2 id="notifications-title">Отправка в Telegram</h2><span id="telegram-state" class="status unknown">Загрузка…</span></div>
         <p id="telegram-help" class="section-note">Проверяем настройки канала.</p>
@@ -62,9 +121,9 @@
           <div class="settings-actions"><button id="save-notifications" class="button primary" type="submit" disabled>Сохранить настройки</button><span id="notification-feedback" role="status" aria-live="polite"></span></div>
         </form>
       </section>
-      <footer class="page-footer"><span><span class="dot neutral"></span>Обновление экрана каждые 30 секунд</span><span>Проверки выполняет Xray</span></footer>
+      <footer class="page-footer"><button id="install" type="button" class="button" hidden>Установить приложение</button><span><span class="dot neutral"></span>Обновление экрана каждые 30 секунд</span><span>Проверки выполняет Xray</span></footer>
     </main>
   </div>
-  <dialog id="details" aria-labelledby="detail-title"><div class="drawer-head"><span>Диагностика подключения</span><button id="close-details" class="icon-button" type="button" aria-label="Закрыть диагностику"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6 6 12 12M6 18 18 6"/></svg></button></div><div class="drawer-content"><h2 id="detail-title"></h2><div id="detail-meta"></div><div id="detail-body"></div></div></dialog>
+  <dialog id="details" aria-labelledby="detail-title"><div class="drawer-head"><span>Диагностика подключения</span><button id="close-details" class="icon-button" type="button" aria-label="Закрыть диагностику"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6 6 12 12M6 18 18 6"/></svg></button></div><div class="drawer-content"><h2 id="detail-title"></h2><div id="detail-meta"></div><div class="ctl-actions"><button class="button primary" id="recheck">Перепроверить узел</button><span class="ctl-note" role="status" id="recheck-note"></span></div><div id="detail-body"></div></div></dialog>
 </body>
 </html>

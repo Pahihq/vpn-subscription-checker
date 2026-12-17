@@ -1,0 +1,27 @@
+{$REMOTE_DOMAIN} {
+	basicauth {
+		vpn-monitor {$CADDY_BCRYPT_HASH}
+	}
+	# Restrict browser writes before proxy rewrites Host and Origin.
+	@write method POST
+	handle @write {
+		@invalid not {
+			header X-VPN-Monitor 1
+			header Origin https://{$REMOTE_DOMAIN}
+			header Sec-Fetch-Site same-origin
+		}
+		respond @invalid "Forbidden" 403
+		reverse_proxy checker:9808 {
+			header_up Host localhost
+			header_up Origin http://localhost
+			header_up -Authorization
+		}
+	}
+	# Metrics and health are internal operational endpoints, never public.
+	@private path /metrics /healthz
+	respond @private "Not Found" 404
+	reverse_proxy checker:9808 {
+		header_up Host localhost
+		header_up -Authorization
+	}
+}

@@ -1,0 +1,23 @@
+services:
+  caddy:
+    image: caddy:2.10.2-alpine
+    restart: unless-stopped
+    depends_on:
+      checker:
+        condition: service_started
+    ports:
+      - "80:80"
+      - "443:443"
+      - "443:443/udp"
+    environment:
+      REMOTE_DOMAIN: ${REMOTE_DOMAIN:?Set REMOTE_DOMAIN in .env}
+      CADDY_BCRYPT_HASH: ${CADDY_BCRYPT_HASH:?Set CADDY_BCRYPT_HASH in .env}
+    volumes:
+      - ./deploy/Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+    networks: [observability]
+
+volumes:
+  caddy_data:
+  caddy_config:

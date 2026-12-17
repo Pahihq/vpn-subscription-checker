@@ -6,7 +6,7 @@ import re
 from urllib.parse import urlsplit
 
 
-def routing_rules(profile, protected_urls):
+def decode_profile(profile):
     if profile is None or profile == "happ://routing/off":
         return None
     if isinstance(profile, str):
@@ -17,6 +17,13 @@ def routing_rules(profile, protected_urls):
         profile = json.loads(base64.b64decode(data + "=" * (-len(data) % 4), altchars=b"-_", validate=True))
     if not isinstance(profile, dict) or "GlobalProxy" not in profile:
         raise ValueError("Expected a Happ profile with GlobalProxy")
+    return profile
+
+
+def routing_rules(profile, protected_urls):
+    profile = decode_profile(profile)
+    if profile is None:
+        return None
     default = str(profile["GlobalProxy"]).lower()
     strategy = profile.get("DomainStrategy", "AsIs")
     if default not in ("true", "false") or strategy not in ("AsIs", "IPIfNonMatch", "IPOnDemand"):

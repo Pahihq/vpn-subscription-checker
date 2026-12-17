@@ -100,6 +100,132 @@
       "url": "https://max.ru/",
       "kind": "head",
       "required": false
+    },
+    {
+      "name": "Claude",
+      "url": "https://claude.ai/",
+      "kind": "head",
+      "required": false
+    },
+    {
+      "name": "Grok",
+      "url": "https://grok.com/",
+      "kind": "head",
+      "required": false
+    },
+    {
+      "name": "Copilot",
+      "url": "https://copilot.microsoft.com/",
+      "kind": "head",
+      "required": false
+    },
+    {
+      "name": "Perplexity",
+      "url": "https://www.perplexity.ai/",
+      "kind": "head",
+      "required": false
+    },
+    {
+      "name": "Netflix",
+      "url": "https://www.netflix.com/",
+      "kind": "head",
+      "required": false
+    },
+    {
+      "name": "Spotify",
+      "url": "https://open.spotify.com/",
+      "kind": "head",
+      "required": false
+    },
+    {
+      "name": "Twitch",
+      "url": "https://www.twitch.tv/",
+      "kind": "head",
+      "required": false
+    },
+    {
+      "name": "Instagram",
+      "url": "https://www.instagram.com/",
+      "kind": "head",
+      "required": false
+    },
+    {
+      "name": "Facebook",
+      "url": "https://www.facebook.com/",
+      "kind": "head",
+      "required": false
+    },
+    {
+      "name": "X",
+      "url": "https://x.com/",
+      "kind": "head",
+      "required": false
+    },
+    {
+      "name": "TikTok",
+      "url": "https://www.tiktok.com/",
+      "kind": "head",
+      "required": false
+    },
+    {
+      "name": "Reddit",
+      "url": "https://www.reddit.com/",
+      "kind": "head",
+      "required": false
+    },
+    {
+      "name": "Авито",
+      "url": "https://www.avito.ru/",
+      "kind": "head",
+      "required": false
+    },
+    {
+      "name": "Steam",
+      "url": "https://store.steampowered.com/",
+      "kind": "head",
+      "required": false
+    },
+    {
+      "name": "Epic Games",
+      "url": "https://store.epicgames.com/",
+      "kind": "head",
+      "required": false
+    },
+    {
+      "name": "Xbox",
+      "url": "https://www.xbox.com/",
+      "kind": "head",
+      "required": false
+    },
+    {
+      "name": "PlayStation",
+      "url": "https://www.playstation.com/",
+      "kind": "head",
+      "required": false
+    },
+    {
+      "name": "GitHub",
+      "url": "https://github.com/",
+      "kind": "head",
+      "required": false
+    },
+    {
+      "name": "GitLab",
+      "url": "https://gitlab.com/",
+      "kind": "head",
+      "required": false
+    },
+    {
+      "name": "Docker Hub",
+      "url": "https://hub.docker.com/",
+      "kind": "head",
+      "required": false
+    },
+    {
+      "name": "npm",
+      "url": "https://www.npmjs.com/",
+      "kind": "head",
+      "required": false
     }
   ],
   "include_banks": true

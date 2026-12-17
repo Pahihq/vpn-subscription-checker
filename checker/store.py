@@ -109,6 +109,22 @@ def _message(subscription, name, kind, event, status, now, previous, result=None
     return '\n'.join(lines)
 
 
+def inventory_delta(previous, subscriptions, results):
+    changes = []
+    current = {}
+    for row in results:
+        current.setdefault(row['subscription'], {})[row['key']] = row['name']
+    for sub, old in previous.items():
+        if not subscriptions.get(sub):
+            continue
+        new = current.get(sub, {})
+        for sign, before, after in (('+', old, new), ('−', new, old)):
+            for key in sorted(after.keys() - before.keys()):
+                changes.append(f'{sign} {_label(sub)} · {_label(after[key])}')
+    if changes:
+        return f'Изменения подключений: {len(changes)}\n' + '\n'.join(changes[:25])
+
+
 class Store:
     def __init__(self, dsn, timezone_name='Europe/Moscow'):
         self.dsn = dsn
@@ -145,6 +161,25 @@ class Store:
                 id BIGSERIAL PRIMARY KEY, started_at TIMESTAMPTZ NOT NULL,
                 finished_at TIMESTAMPTZ NOT NULL, next_at TIMESTAMPTZ NOT NULL,
                 subscriptions JSONB NOT NULL, results JSONB NOT NULL)''')
+            conn.execute('''CREATE TABLE IF NOT EXISTS vpn_checker_meta (
+                key TEXT PRIMARY KEY, value BIGINT NOT NULL)''')
+            conn.execute("""CREATE TABLE IF NOT EXISTS vpn_checker_samples (
+                id BIGINT PRIMARY KEY, finished_at TIMESTAMPTZ NOT NULL,
+                total BIGINT NOT NULL, online BIGINT NOT NULL, latency_sum DOUBLE PRECISION NOT NULL,
+                measured BIGINT NOT NULL)""")
+            conn.execute("""CREATE INDEX IF NOT EXISTS vpn_checker_samples_time_idx
+                ON vpn_checker_samples (finished_at)""")
+            conn.execute("""CREATE TABLE IF NOT EXISTS vpn_checker_daily (
+                day DATE PRIMARY KEY, total BIGINT NOT NULL, online BIGINT NOT NULL,
+                latency_sum DOUBLE PRECISION NOT NULL, measured BIGINT NOT NULL)""")
+            # Import existing cycles once. The marker also prevents re-import of archived samples.
+            if conn.execute("""INSERT INTO vpn_checker_meta (key,value) VALUES ('samples_v1',1)
+                ON CONFLICT DO NOTHING RETURNING value""").fetchone():
+                conn.execute("""INSERT INTO vpn_checker_samples
+                    SELECT c.id,c.finished_at,count(r),count(*) FILTER (WHERE r->>'status'='ONLINE'),
+                        coalesce(sum((r->>'latency_ms')::double precision),0),count(r->>'latency_ms')
+                    FROM vpn_checker_cycles c LEFT JOIN LATERAL jsonb_array_elements(c.results) r ON true
+                    GROUP BY c.id""")
             conn.execute('''CREATE TABLE IF NOT EXISTS vpn_checker_states (
                 subscription TEXT NOT NULL, key TEXT NOT NULL, kind TEXT NOT NULL,
                 name TEXT NOT NULL, status TEXT, opened_at TIMESTAMPTZ,
@@ -153,8 +188,6 @@ class Store:
             conn.execute('''CREATE TABLE IF NOT EXISTS vpn_checker_outbox (
                 id BIGSERIAL PRIMARY KEY, body TEXT NOT NULL,
                 next_attempt TIMESTAMPTZ NOT NULL DEFAULT now(), sent_at TIMESTAMPTZ)''')
-            conn.execute('''CREATE TABLE IF NOT EXISTS vpn_checker_meta (
-                key TEXT PRIMARY KEY, value BIGINT NOT NULL)''')
             conn.execute('''CREATE INDEX IF NOT EXISTS vpn_checker_cycles_finished_idx
                 ON vpn_checker_cycles (finished_at)''')
             conn.execute('''CREATE INDEX IF NOT EXISTS vpn_checker_outbox_pending_idx
@@ -180,7 +213,7 @@ class Store:
             (subscription, key, kind, name, new.get('status'), new.get('opened_at'),
              new.get('last_success_at'), new.get('candidate'), new.get('consecutive', 0)))
         if event and notify:
-            self._enqueue(conn, _message(subscription, name, kind, event, status, now, old, result, self._tz))
+            return _message(subscription, name, kind, event, status, now, old, result, self._tz)
 
     def record_cycle(self, started_at, finished_at, next_at, subscriptions, results,
                      report, incidents_after=1, notify=True, retention_days=30, fresh=False):
@@ -190,19 +223,45 @@ class Store:
             raise ValueError('retention_days must be nonnegative or None')
         conn = self._connection()
         with conn.transaction():
-            conn.execute('''INSERT INTO vpn_checker_cycles
+            previous = {}
+            if fresh and notify:
+                # An initial failed refresh has no inventory baseline. On recovery
+                # avoid presenting every node as an addition to an empty feed.
+                for sub, key, kind, name in conn.execute(
+                        '''SELECT subscription,key,kind,name FROM vpn_checker_states
+                           WHERE kind='endpoint' OR last_success_at IS NOT NULL'''):
+                    group = previous.setdefault(sub, {})
+                    if kind == 'endpoint':
+                        group[key] = name
+            cycle_id = conn.execute('''INSERT INTO vpn_checker_cycles
                 (started_at,finished_at,next_at,subscriptions,results)
-                VALUES (%s,%s,%s,%s::jsonb,%s::jsonb)''',
-                (started_at, finished_at, next_at, json.dumps(subscriptions), json.dumps(results)))
+                VALUES (%s,%s,%s,%s::jsonb,%s::jsonb) RETURNING id''',
+                (started_at, finished_at, next_at, json.dumps(subscriptions), json.dumps(results))).fetchone()[0]
+            self._sample(conn, cycle_id, finished_at, results)
+            alerts = []
             for sub, success in subscriptions.items():
-                self._apply(conn, sub, '', 'refresh', '', 'ONLINE' if success else 'OFFLINE',
+                message = self._apply(conn, sub, '', 'refresh', '', 'ONLINE' if success else 'OFFLINE',
                             finished_at, 1, notify)
+                if message:
+                    alerts.append((message, f'{_label(sub)} · обновление подписки · {"OK" if success else "ошибка"}'))
             seen = {}
             for result in results:
                 sub, key = result['subscription'], result['key']
                 seen.setdefault(sub, []).append(key)
-                self._apply(conn, sub, key, 'endpoint', result.get('name') or key,
+                message = self._apply(conn, sub, key, 'endpoint', result.get('name') or key,
                             result['status'].upper(), finished_at, incidents_after, notify, result)
+                if message:
+                    alerts.append((message, f'{_label(sub)} · {_label(result.get("name"))} · {result["status"]}'))
+            if len(alerts) >= 3:
+                self._enqueue(conn, f'Изменения состояния за цикл: {len(alerts)}\n' +
+                              '\n'.join(short for _, short in alerts[:25]) +
+                              ('\nПодробнее: /incidents' if len(alerts) > 25 else ''))
+            else:
+                for message, _ in alerts:
+                    self._enqueue(conn, message)
+            inventory = inventory_delta(previous, subscriptions, results)
+            if inventory:
+                self._enqueue(conn, inventory)
             # The subscription mapping represents the complete current config.
             conn.execute('DELETE FROM vpn_checker_states WHERE NOT (subscription = ANY(%s::text[]))',
                          (list(subscriptions),))
@@ -275,3 +334,68 @@ class Store:
                 WHERE vpn_checker_meta.value < excluded.value RETURNING value''', (next_offset,)).fetchone()
             if row and reply:
                 self._enqueue(conn, reply)
+
+    def enqueue_message(self, body):
+        self._enqueue(self._connection(), body)
+
+    def _sample(self, conn, cycle_id, now, rows):
+        delays = [r['latency_ms'] for r in rows if r.get('latency_ms') is not None]
+        conn.execute('INSERT INTO vpn_checker_samples VALUES (%s,%s,%s,%s,%s,%s)',
+                     (cycle_id, now, len(rows), sum(r['status'] == 'ONLINE' for r in rows),
+                      sum(delays), len(delays)))
+        # Retain two complete days for hourly Telegram reports even with 30-second polling.
+        cutoff = now.astimezone(self._tz).replace(hour=0, minute=0, second=0, microsecond=0)
+        conn.execute("""WITH old AS (
+                DELETE FROM vpn_checker_samples WHERE finished_at < %s AND id <
+                (SELECT id FROM vpn_checker_samples ORDER BY id DESC OFFSET 239 LIMIT 1)
+                RETURNING *)
+            INSERT INTO vpn_checker_daily
+            SELECT (finished_at AT TIME ZONE %s)::date, sum(total), sum(online),
+                   sum(latency_sum), sum(measured) FROM old GROUP BY 1
+            ON CONFLICT(day) DO UPDATE SET total=vpn_checker_daily.total+excluded.total,
+                online=vpn_checker_daily.online+excluded.online,
+                latency_sum=vpn_checker_daily.latency_sum+excluded.latency_sum,
+                measured=vpn_checker_daily.measured+excluded.measured""",
+            (cutoff - timedelta(days=2), str(self._tz)))
+        conn.execute('DELETE FROM vpn_checker_daily WHERE day < %s', (cutoff.date() - timedelta(days=365),))
+
+    def history(self):
+        rows = self._connection().execute("""WITH recent AS (
+            SELECT * FROM vpn_checker_samples ORDER BY id DESC LIMIT 240
+        ), older AS (
+            SELECT day,total,online,latency_sum,measured FROM vpn_checker_daily
+            UNION ALL
+            SELECT (finished_at AT TIME ZONE %s)::date,total,online,latency_sum,measured
+            FROM vpn_checker_samples WHERE id < (SELECT min(id) FROM recent)
+        )
+        SELECT day::timestamp AT TIME ZONE %s AS at, sum(total),sum(online),
+               sum(latency_sum)/nullif(sum(measured)::float8,0),true FROM older GROUP BY day
+        UNION ALL
+        SELECT finished_at,total,online,latency_sum/nullif(measured,0),false FROM recent
+        ORDER BY 1""", (str(self._tz), str(self._tz)))
+        return [dict(at=at.isoformat(), total=int(total), online=int(online), failures=int(total-online),
+                     latency=round(delay, 1) if delay is not None else None, daily=daily)
+                for at, total, online, delay, daily in rows]
+
+    def daily_report(self, now, enabled):
+        if not enabled:
+            return
+        from .telegram import daily_chart
+        end = now.astimezone(self._tz).replace(hour=0, minute=0, second=0, microsecond=0)
+        start = end - timedelta(days=1)
+        conn = self._connection()
+        with conn.transaction():
+            if not conn.execute("""INSERT INTO vpn_checker_meta (key,value) VALUES ('daily',%s)
+                ON CONFLICT (key) DO UPDATE SET value=excluded.value
+                WHERE vpn_checker_meta.value < excluded.value RETURNING value""",
+                (start.date().toordinal(),)).fetchone():
+                return
+            points = [dict(total=0, online=0, latency=None) for _ in range(24)]
+            for hour, total, online, delay in conn.execute("""
+                SELECT EXTRACT(hour FROM finished_at AT TIME ZONE %s)::integer,
+                    sum(total),sum(online),sum(latency_sum)/nullif(sum(measured)::float8,0)
+                FROM vpn_checker_samples WHERE finished_at >= %s AND finished_at < %s GROUP BY 1""",
+                (str(self._tz), start, end)):
+                points[hour] = dict(total=int(total), online=int(online), latency=delay)
+            if any(p['total'] for p in points):
+                self._enqueue(conn, daily_chart(start, points))

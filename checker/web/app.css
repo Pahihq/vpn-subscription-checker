@@ -1239,14 +1239,22 @@ dialog::backdrop {
     margin-bottom:15px
   }
   .filters label {
-    font-size:10px;
+    display:grid;
+    grid-template-columns:minmax(0,1fr);
+    font-size:12px;
     gap:3px;
     flex:1;
-    min-width:125px
+    min-width:0
   }
   .filters select {
-    font-size:10px;
-    max-width:145px
+    background:var(--surface);
+    border:1px solid #637968;
+    padding:6px;
+    font-size:12px;
+    min-width:0;
+    width:100%;
+    max-width:none;
+    min-height:44px
   }
   .filters .sort {
     flex-basis:100%

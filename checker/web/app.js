@@ -197,7 +197,11 @@ function facts(entries) {
   return grid;
 }
 function renderDetails() {
-  const row = snapshot?.cycle?.results.find(value => identity(value) === selected);
+  const spot = snapshot?.control?.last;
+  const single = spot && spot.target === selected;
+  const row = (single && spot.row) || snapshot?.cycle?.results.find(value => identity(value) === selected);
+  text('recheck-note', snapshot?.control?.busy ? 'Выполняется проверка…' : single ? (spot.error ? 'Не удалось выполнить проверку. Попробуйте позже.' : spot.row ? 'Отдельная проверка · ' + fullDate(spot.at) : 'Узел отсутствует в источнике') : '');
+  $('recheck').disabled = !snapshot?.control || snapshot.control.busy;
   if (!row) {
     $('details').close();
     selected = null;
@@ -211,7 +215,8 @@ function renderDetails() {
   body.append(facts([
     ['Сервер', row.server], ['Страна', row.country], ['Подписка', row.subscription], ['Внешний IP', row.exit_ip],
     ['Задержка проверки IP', ms(row.latency_ms)], ['Данные подписки', row.fresh ? 'Обновлены' : 'Кеш / ошибка загрузки'],
-    ['Проверено', fullDate(snapshot.cycle.finished_at)], ['Попыток проверки IP', row.attempts],
+    ['Сеть выхода', [row.asn, row.asn_org].filter(Boolean).join(' ') || '—'], ['Страна выхода', row.geo_country || '—'],
+    ['Проверено', fullDate(single && spot.row ? spot.at : snapshot.cycle.finished_at)], ['Попыток проверки IP', row.attempts],
   ]));
   if (row.detail) body.append(el('p', 'notice warning', row.detail));
   [['Проверки внешнего IP', row.health_checks || []], ['Доступность сервисов', row.services || []]].forEach(([title, checks]) => {
@@ -248,12 +253,22 @@ function renderDetails() {
   $('detail-body').replaceChildren(body);
 }
 function setView() {
-  const view = ['subscriptions', 'notifications'].includes(location.hash.slice(1)) ? location.hash.slice(1) : 'nodes';
-  const title = {nodes: 'Подключения', subscriptions: 'Подписки', notifications: 'Уведомления'}[view];
-  ['nodes', 'subscriptions', 'notifications'].forEach(name => { $(`${name}-view`).hidden = name !== view; });
+  const titles = {nodes: 'Подключения', subscriptions: 'Подписки', notifications: 'Уведомления',
+    map: 'Карта', history: 'История', matrix: 'Матрица сервисов', routing: 'Маршруты Happ', schedule: 'Расписание'};
+  const view = Object.hasOwn(titles, location.hash.slice(1)) ? location.hash.slice(1) : 'nodes';
+  const title = titles[view];
+  Object.keys(titles).forEach(name => { $(name + '-view').hidden = name !== view; });
+  document.querySelector('.summary').hidden = view !== 'nodes';
+  renderAnalytics(view);
+  controls.view(view);
   text('page-title', title);
   text('breadcrumb', title);
   text('page-description', {
+    map: 'Координаты выхода по IP или приблизительная позиция по стране.',
+    history: 'Доступность и средняя задержка по завершённым циклам.',
+    matrix: 'Выберите сервис или откройте узел для диагностики.',
+    routing: 'Правила для доменов и IP применятся при следующей проверке.',
+    schedule: 'Частота автоматических проверок всех подписок.',
     nodes: 'Доступность узлов и сервисов через VPN.',
     subscriptions: 'Состояние источников и актуальность подключений.',
     notifications: 'Инциденты, восстановления и сводки в Telegram.',
@@ -361,7 +376,10 @@ async function refresh() {
     if (!response.ok) throw new Error('status');
     const data = await response.json();
     if (!Number.isFinite(data.interval_seconds) || !(data.cycle === null || (Array.isArray(data.cycle?.results) && data.cycle.subscriptions))) throw new Error('data');
+    const checkChanged = JSON.stringify(snapshot?.control) !== JSON.stringify(data.control);
     snapshot = data;
+    controls.sync(data);
+    if (checkChanged && $('details').open) renderDetails();
     failed = false;
     $('error').hidden = true;
     text('sync-note', `Обновлено в ${clock(new Date())}`);
@@ -377,6 +395,7 @@ async function refresh() {
       renderRows();
       if (focused && !$('details').open) [...document.querySelectorAll('[data-open]')].find(button => button.dataset.open === focused)?.focus();
       renderSubscriptions();
+      renderAnalytics(location.hash.slice(1));
       if ($('details').open) renderDetails();
     }
   } catch {
@@ -426,9 +445,11 @@ $('reset-filters').addEventListener('click', () => {
   document.querySelector('[data-status="all"]').click();
   $('search').focus();
 });
-$('nodes-body').addEventListener('click', event => {
+let detailOpener;
+$('main').addEventListener('click', event => {
   const button = event.target.closest('[data-open]');
   if (!button) return;
+  detailOpener = button;
   selected = button.dataset.open;
   renderDetails();
   $('details').showModal();
@@ -446,11 +467,12 @@ $('details').addEventListener('click', event => {
 });
 $('details').addEventListener('close', () => {
   const opener = [...document.querySelectorAll('[data-open]')].find(button => button.dataset.open === selected);
-  (opener || $('search')).focus();
+  (detailOpener?.isConnected ? detailOpener : opener?.offsetWidth ? opener : $('main')).focus();
 });
 window.addEventListener('hashchange', setView);
 document.addEventListener('visibilitychange', () => { if (!document.hidden) refresh(); });
 setInterval(() => { if (!document.hidden) refresh(); }, 30000);
 setInterval(updateTiming, 15000);
+controls.start();
 setView();
 refresh();

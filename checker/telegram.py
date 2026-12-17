@@ -12,6 +12,12 @@ HELP = (
     '/subscriptions — обновление источников\n'
     '/nodes [страница] — подключения и их ID\n'
     '/services ID [страница] — проверки сервисов для подключения\n'
+    '/best — узлы ONLINE с низкой задержкой\n'
+    '/speed [ID] — загрузка 1 МиБ через VPN\n'
+    '/gemini — где работает генерация\n'
+    '/banks [ID] — сайты банков\n'
+    '/compare ID1 ID2 — сравнение узлов\n'
+    '/history — история отклонений\n'
     '/check — внеплановая проверка'
 )
 
@@ -58,6 +64,9 @@ class Telegram:
 
     def send(self, message):
         self._call('sendMessage', chat_id=self.chat_id, text=limit_message(message),
+                   reply_markup={'resize_keyboard': True, 'keyboard': [
+                       ['/status', '/nodes', '/best'], ['/gemini', '/banks', '/history'],
+                       ['/check', '/speed', '/compare'], ['/incidents', '/subscriptions', '/help']]},
                    link_preview_options={'is_disabled': True})
 
     def updates(self, offset):
@@ -140,7 +149,7 @@ def scheduled_report(latest, timezone, slot_at, started_at=None, next_at=None) -
     return '\n'.join(lines)
 
 
-def command_reply(command, argument, latest, incidents, timezone):
+def command_reply(command, argument, latest, incidents, timezone, history=()):
     if command in {'/start', '/help'}:
         return HELP
     if command == '/incidents':
@@ -152,6 +161,9 @@ def command_reply(command, argument, latest, incidents, timezone):
             lines.append(f'{incident["subscription"]} / {title} · {incident["status"]} · '
                          f'{stamp(incident["opened_at"], timezone)}')
         return '\n'.join(lines)
+    analysis = _analytics(command, argument, (latest or {}).get('results', []), history, timezone)
+    if analysis is not None:
+        return analysis
     if command not in {'/status', '/report', '/subscriptions', '/nodes', '/services'}:
         return HELP
     if latest is None:
@@ -159,6 +171,8 @@ def command_reply(command, argument, latest, incidents, timezone):
     if command in {'/status', '/report'}:
         return report(latest, timezone)
     if command == '/subscriptions':
+        if not latest['subscriptions']:
+            return 'Подписок нет. Добавьте источник в веб-панели.'
         counts = Counter(row['subscription'] for row in latest['results'])
         return '\n'.join(f'{name} · {"свежая" if fresh else "ошибка обновления"} · узлов: {counts[name]}'
                          for name, fresh in latest['subscriptions'].items())
@@ -203,3 +217,122 @@ def command_reply(command, argument, latest, incidents, timezone):
             lines.append(f'  Локальный SOCKS {connection["proxy"]} · цель {connection["target"]} · '
                          f'TLS {connection["tls"]} · {connection["outcome"]}')
     return '\n'.join(lines)
+
+
+def _identifier(row):
+    return f'{row["subscription"]}/{row["key"][:12]}'
+
+
+def _match(rows, token):
+    matches = [row for row in rows if _identifier(row) == token]
+    return matches[0] if len(matches) == 1 else None
+
+
+def _quality(row):
+    services = row.get('services', [])
+    good = sum(s['status'] == 'OK' for s in services)
+    delay = row.get('latency_ms')
+    return (f'{row["name"]} · {_identifier(row)}\n{row["status"]} · '
+            f'{delay if delay is not None else "—"} мс · сервисы {good}/{len(services)}')
+
+
+def _analytics(command, argument, rows, history, zone):
+    if command == '/history':
+        events = [item for item in history if item['failures']]
+        if not events:
+            return 'В доступной истории нет отклонений.'
+        from datetime import datetime
+        lines = ['Последние отклонения · проверки вне ONLINE']
+        for item in reversed(events[-15:]):
+            at = datetime.fromisoformat(item['at']).astimezone(zone)
+            when = at.strftime('%d.%m.%Y' if item['daily'] else '%d.%m %H:%M')
+            lines.append(f'{when} · {item["failures"]}/{item["total"]}')
+        return '\n'.join(lines)
+    if command == '/compare':
+        tokens = argument.split(maxsplit=2)
+        if len(tokens) != 2 or tokens[0] == tokens[1]:
+            return 'Укажите два разных ID из /nodes: /compare ID1 ID2'
+        selected = [_match(rows, token) for token in tokens]
+        if not all(selected):
+            return 'Укажите два ID из /nodes: /compare ID1 ID2'
+        return '\n\n'.join(map(_quality, selected))
+    if command == '/best':
+        available = [r for r in rows if r['status'] == 'ONLINE' and r.get('latency_ms') is not None]
+        if not available:
+            return 'Нет узлов ONLINE с измеренной задержкой.'
+        return 'Минимальная задержка среди ONLINE\n' + '\n'.join(
+            _quality(r) for r in sorted(available, key=lambda r: r['latency_ms'])[:10])
+    if command == '/gemini':
+        good = [r for r in rows if any(s['kind'] == 'gemini' and s['status'] == 'OK'
+                                        for s in r.get('services', []))]
+        return ('Gemini API · успешная генерация: ' + str(len(good)) + '\n' +
+                '\n'.join(f'{r["name"]} · {_identifier(r)}' for r in good))
+    if command == '/banks':
+        if argument:
+            match = _match(rows, argument.strip())
+            if not match:
+                return 'Укажите ID из /nodes: /banks ID'
+            rows = [match]
+        lines = []
+        for row in rows:
+            banks = [s for s in row.get('services', []) if s.get('is_bank')]
+            if not banks:
+                continue
+            count = sum(s['status'] == 'OK' for s in banks)
+            lines.append(f'{row["name"]} · {_identifier(row)} · {count}/{len(banks)}')
+            if argument:
+                lines.extend(f'{s["name"]} · {s["status"]}' for s in banks)
+        return 'Сайты банков · HEAD\n' + ('\n'.join(lines) or 'Нет проверок банков.')
+    return None
+
+
+def speed_test(argument, latest, settings, cache, xray):
+    """Measure one small HTTPS download through a specific cached tunnel only."""
+    from .collector import FEED_LIMIT, parse_feed
+    from .probe import _curl
+    from .xray import xray_session, XrayConfigError, XrayRuntimeError
+    rows = (latest or {}).get('results', [])
+    if not argument:
+        candidates = [r for r in rows if r['status'] == 'ONLINE' and r.get('latency_ms') is not None]
+        if not candidates:
+            return 'Нет узлов ONLINE. Для ручного выбора укажите /speed ID из /nodes.'
+        row = min(candidates, key=lambda r: r['latency_ms'])
+    else:
+        row = _match(rows, argument.strip())
+        if not row:
+            return 'Укажите один ID из /nodes: /speed ID'
+    size = 1024 * 1024
+    try:
+        sub = next(s for s in settings[0] if s.name == row['subscription'])
+        with (cache / f'{sub.name}.feed').open('rb') as f:
+            if f.read(32) != sub.fingerprint:
+                raise ValueError
+            body = f.read(FEED_LIMIT + 1)
+        if len(body) > FEED_LIMIT:
+            raise ValueError
+        endpoint = next(e for e in parse_feed(body, sub) if e.key == row['key'])
+        with xray_session(endpoint, xray) as proxy:
+            result, data, error = _curl(f'https://speed.cloudflare.com/__down?bytes={size}',
+                                        proxy, 15, max_body_bytes=size, bypass_rate_limit=True)
+        elapsed = result.get('time_total', 0)
+        if error or len(data) != size or result.get('http_code') != 200 or not elapsed:
+            return 'Не удалось скачать тестовый файл через выбранный узел.'
+        return (f'{row["name"]} · {_identifier(row)}\nЗагрузка 1 МиБ через VPN · '
+                f'{size * 8 / elapsed / 1e6:.2f} Мбит/с с учётом подключения')
+    except (ValueError, StopIteration, OSError, XrayConfigError, XrayRuntimeError):
+        return 'Тест скорости недоступен. Обновите подписки командой /check.'
+
+
+def daily_chart(day, points):
+    """Compact Unicode plots fit Telegram even without photo uploads."""
+    def bars(values, scale):
+        return ''.join('·' if v is None else '▁▂▃▄▅▆▇█'[min(7, round(7*v/scale))] for v in values)
+    total = sum(p['total'] for p in points)
+    online = sum(p['online'] for p in points)
+    ratios = [p['online']/p['total'] if p['total'] else None for p in points]
+    delays = [p['latency'] for p in points]
+    peak = max((d for d in delays if d is not None), default=0)
+    return (f'Итоги за {day:%d.%m.%Y} · ONLINE {online}/{total}\n'
+            f'Доступность, 0–100%\n{bars(ratios, 1)}\n'
+            f'Задержка, 0–{peak:.0f} мс\n{bars(delays, peak or 1)}\n'
+            'Каждый столбец — час, слева с 00:00. Точка — нет данных.')
