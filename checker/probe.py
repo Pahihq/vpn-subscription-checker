@@ -38,6 +38,15 @@ def validate_checks(raw):
     urls = [_url(u) for u in urls]
     if urlsplit(urls[0]).hostname == urlsplit(urls[1]).hostname:
         raise ValueError("ip_urls must use different hosts")
+    fallbacks = raw.get("ip_fallback_urls", [[], []])
+    if (not isinstance(fallbacks, list) or len(fallbacks) != 2 or
+            any(not isinstance(group, list) or len(group) > 2 for group in fallbacks)):
+        raise ValueError("ip_fallback_urls must contain two lists of up to two URLs")
+    fallbacks = [[_url(value) for value in group] for group in fallbacks]
+    hosts = [{urlsplit(value).hostname for value in [primary, *group]}
+             for primary, group in zip(urls, fallbacks)]
+    if hosts[0] & hosts[1]:
+        raise ValueError("IP provider groups must use independent hosts")
     doh_url = _url(raw.get("doh_url", DEFAULT_DOH_URL))
     if urlsplit(doh_url).query:
         raise ValueError("doh_url must not have a query string")
@@ -90,7 +99,7 @@ def validate_checks(raw):
         if kind == "json" and (not isinstance(item.get("json_path"), str) or "json_equals" not in item):
             raise ValueError("JSON checks require json_path and json_equals")
         normalized.append(item)
-    return dict(routing=routing_rules(raw.get("routing"), [*urls, doh_url]), ip_urls=urls, doh_url=doh_url, retries=retries, timeout_seconds=timeout,
+    return dict(routing=routing_rules(raw.get("routing"), [*urls, *(u for group in fallbacks for u in group), doh_url]), ip_urls=urls, ip_fallback_urls=fallbacks, doh_url=doh_url, retries=retries, timeout_seconds=timeout,
                 latency_threshold_ms=threshold, max_endpoint_seconds=budget, services=normalized)
 
 
@@ -197,6 +206,10 @@ def _ip(body):
         except ValueError:
             data = body.decode("utf-8").strip()
         candidate = data.get("ip") if isinstance(data, dict) else data
+        if isinstance(candidate, str) and '\n' in candidate:
+            # Cloudflare Trace: exactly one validated ip= line, never an HTML scrape.
+            entries = [line[3:].strip() for line in candidate.splitlines() if line.startswith('ip=')]
+            candidate = entries[0] if len(entries) == 1 else None
         return str(ipaddress.ip_address(candidate)) if isinstance(candidate, str) else None
     except (ValueError, TypeError, RecursionError):
         return None
@@ -313,7 +326,13 @@ def _skipped(service):
                 dns="NOT CHECKED", connection=_connection({}))
 
 
-def _service(service, proxy, timeout, deadline, doh_url=DEFAULT_DOH_URL):
+def _request_route(proxy, url, routing=None):
+    if hasattr(proxy, 'route_for'):
+        return proxy.route_for(url)
+    return 'UNKNOWN' if routing else 'PROXY'
+
+
+def _service(service, proxy, timeout, deadline, doh_url=DEFAULT_DOH_URL, routing=None):
     options = {"head": True} if service["kind"] == "head" else {}
     if service["kind"] == "gemini":
         key = os.getenv("GEMINI_API_KEY", "").strip()
@@ -348,6 +367,7 @@ def _service(service, proxy, timeout, deadline, doh_url=DEFAULT_DOH_URL):
                 status = "INVALID RESPONSE"
     timing = _timings(metrics)
     connection = _connection(metrics, error)
+    route = _request_route(proxy, service["url"], routing)
     hostname = urlsplit(service["url"]).hostname
     if service["kind"] == "head":
         dns, doh_evidence = "NOT CHECKED", False
@@ -359,22 +379,22 @@ def _service(service, proxy, timeout, deadline, doh_url=DEFAULT_DOH_URL):
             dns, doh_evidence = _dns(hostname, proxy, timeout, doh_url, deadline)
     return {"name": service["name"], "status": status, "latency_ms": timing["total_ms"],
             "required": service.get("required", False), "kind": service["kind"],
-            "http_status": code, "dns": dns, "timings": timing, "connection": connection,
-            "traffic_observed": connection["target"] != "UNCONFIRMED" or doh_evidence}
+            "http_status": code, "dns": dns, "timings": timing, "connection": connection, "route": route,
+            "traffic_observed": (connection["target"] != "UNCONFIRMED" and route == "PROXY") or doh_evidence}
 
 
 def _run_services(checks, proxy, deadline, ip_verified):
     def run(service):
         if time.monotonic() >= deadline:
             return _skipped(service)
-        return _service(service, proxy, checks["timeout_seconds"], deadline, checks["doh_url"])
+        return _service(service, proxy, checks["timeout_seconds"], deadline, checks["doh_url"], checks.get("routing"))
 
     services = checks["services"]
     # Preserve ordering and prioritize full probes over bulk HEAD requests.
     rows = [run(item) if item["kind"] != "head" else None for item in services]
     pending = [i for i, row in enumerate(rows) if row is None]
     if pending:
-        reachable = ip_verified or not any(rows) or any(row and row.get("traffic_observed") for row in rows)
+        reachable = bool(checks.get("routing")) or ip_verified or not any(rows) or any(row and row.get("traffic_observed") for row in rows)
         with ThreadPoolExecutor(max_workers=8) as pool:
             probes = (services[i] for i in pending)
             for i, row in zip(pending, pool.map(run if reachable else _skipped, probes)):
@@ -397,21 +417,36 @@ def check_endpoint(endpoint, checks, xray_binary):
             observations = []
             locations = {}
             attempted_providers = set()
-            for provider, url in enumerate(checks["ip_urls"], 1):
-                for _ in range(checks["retries"]):
-                    if time.monotonic() >= deadline:
-                        break
-                    attempted_providers.add(provider)
-                    result["attempts"] += 1
-                    metrics, body, error = _curl(url, proxy, min(checks["timeout_seconds"], max(0.01, deadline - time.monotonic())))
-                    code = metrics.get("http_code", 0)
-                    ip = _ip(body) if not error and code == 200 else None
-                    timings = _timings(metrics)
-                    if ip and urlsplit(url).hostname == "ifconfig.co":
-                        locations[ip] = _location(body)
-                    observations.append((ip, code, timings))
-                    result["health_checks"].append({"provider": provider, "http_status": code, "status": "OK" if ip else "RESTRICTED" if code in (403, 429) else "INVALID RESPONSE" if code else "FAILED", "timings": timings, "connection": _connection(metrics, error)})
-                    if ip or code in (403, 429):
+            for provider, primary in enumerate(checks["ip_urls"], 1):
+                verified = False
+                attempt = 0
+                fallback_groups = checks.get('ip_fallback_urls', [[], []])
+                for url in [primary, *fallback_groups[provider - 1]]:
+                    for _ in range(checks["retries"]):
+                        if time.monotonic() >= deadline:
+                            break
+                        attempted_providers.add(provider)
+                        attempt += 1
+                        result["attempts"] += 1
+                        metrics, body, error = _curl(url, proxy, min(checks["timeout_seconds"], max(0.01, deadline - time.monotonic())))
+                        code = metrics.get("http_code", 0)
+                        ip = _ip(body) if not error and code == 200 else None
+                        timings = _timings(metrics)
+                        if ip and urlsplit(url).hostname == "ifconfig.co":
+                            locations[ip] = _location(body)
+                        observations.append((ip, code, timings))
+                        result["health_checks"].append({
+                            "provider": provider, "attempt": attempt, "source": urlsplit(url).hostname,
+                            "route": _request_route(proxy, url, checks.get('routing')),
+                            "http_status": code,
+                            "status": "OK" if ip else "RESTRICTED" if code in (403, 429) else "INVALID RESPONSE" if code else "FAILED",
+                            "timings": timings, "connection": _connection(metrics, error)})
+                        if ip:
+                            verified = True
+                            break
+                        if code in (403, 429) or metrics.get('_exit_code') in (35, 60):
+                            break  # TLS rejection/invalid cert won't improve by immediate retry.
+                    if verified:
                         break
             ips = [item for item in observations if item[0]]
             if ips:
@@ -426,7 +461,7 @@ def check_endpoint(endpoint, checks, xray_binary):
             traffic_observed = any(
                 check["connection"]["target"] != "UNCONFIRMED" for check in result["health_checks"]
             ) or any(
-                service.get("traffic_observed") and not checks.get("routing") for service in result["services"]
+                service.get("traffic_observed") for service in result["services"]
             )
             if len(ips) >= 2:
                 result["status"] = "ONLINE"

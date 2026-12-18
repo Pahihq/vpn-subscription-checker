@@ -263,6 +263,32 @@ def _read_exact(sock: socket.socket, size: int) -> bytes:
     return result
 
 
+class ProxyURL(str):
+    """SOCKS address with private, per-process Xray routing evidence."""
+    def __new__(cls, value, access_path):
+        instance = super().__new__(cls, value)
+        instance.access_path = access_path
+        return instance
+
+    def route_for(self, url):
+        parts = urlsplit(url)
+        host = parts.hostname
+        destination = f"tcp:{host}:{parts.port or 443}"
+        try:
+            with open(self.access_path, 'rb') as stream:
+                stream.seek(0, os.SEEK_END)
+                stream.seek(max(0, stream.tell() - 65536))
+                lines = stream.read().decode('utf-8', 'replace').splitlines()
+        except OSError:
+            return 'UNKNOWN'
+        for line in reversed(lines):
+            if f'accepted {destination} ' in line:
+                match = re.search(r'\[probe (?:->|>>) (proxy|direct|block)\]', line)
+                if match:
+                    return match[1].upper()
+        return 'UNKNOWN'
+
+
 @contextmanager
 def xray_session(endpoint: Endpoint, binary: str, routing=None):
     if endpoint.error or not endpoint.outbound or endpoint.protocol not in {"vless", "vmess", "trojan", "shadowsocks", "hysteria"} or endpoint.outbound.get("protocol") != endpoint.protocol:
@@ -277,14 +303,14 @@ def xray_session(endpoint: Endpoint, binary: str, routing=None):
                     reservation.bind(("127.0.0.1", 0))
                     port = reservation.getsockname()[1]
                 username, password = secrets.token_hex(16), secrets.token_hex(32)
-                outbounds = [endpoint.outbound]
+                outbounds = [dict(endpoint.outbound, tag="proxy")]
                 if routing:
                     rules, default_direct = routing
                     proxy = dict(endpoint.outbound, tag="proxy")
                     direct = {"protocol": "freedom", "tag": "direct"}
                     outbounds = [direct, proxy] if default_direct else [proxy, direct]
                     outbounds.append({"protocol": "blackhole", "tag": "block"})
-                config = {"log": {"loglevel": "none"}, "inbounds": [{"listen": "127.0.0.1", "port": port, "protocol": "socks", "settings": {"auth": "password", "accounts": [{"user": username, "pass": password}], "udp": False}}], "outbounds": outbounds}
+                config = {"log": {"loglevel": "warning", "access": os.path.join(directory, "access.log"), "error": os.devnull}, "inbounds": [{"tag": "probe", "listen": "127.0.0.1", "port": port, "protocol": "socks", "settings": {"auth": "password", "accounts": [{"user": username, "pass": password}], "udp": False}}], "outbounds": outbounds}
                 if routing:
                     config["routing"] = rules
                 fd = os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
@@ -320,7 +346,7 @@ def xray_session(endpoint: Endpoint, binary: str, routing=None):
                         pass
                     if time.monotonic() >= deadline: raise XrayRuntimeError("Xray startup timed out")
                     time.sleep(0.05)
-            yield f"socks5h://{username}:{password}@127.0.0.1:{port}"
+            yield ProxyURL(f"socks5h://{username}:{password}@127.0.0.1:{port}", os.path.join(directory, "access.log"))
             if process.poll() is not None:
                 raise XrayRuntimeError("Xray exited during probing")
         finally:

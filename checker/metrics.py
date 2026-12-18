@@ -1,5 +1,6 @@
 import gzip
 import json
+import re
 import time
 from collections import Counter
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -38,7 +39,17 @@ def web_snapshot(state, interval):
     connection_fields = ('proxy', 'target', 'tls', 'http', 'outcome')
 
     def check(value):
-        return {**{key: value.get(key) for key in check_fields},
+        evidence = {}
+        if type(value.get('provider')) is int and value['provider'] in (1, 2):
+            evidence['provider'] = value['provider']
+            if type(value.get('attempt')) is int and 1 <= value['attempt'] <= 9:
+                evidence['attempt'] = value['attempt']
+            source = value.get('source')
+            if isinstance(source, str) and re.fullmatch(r'[a-z0-9](?:[a-z0-9.-]{0,251}[a-z0-9])?', source):
+                evidence['source'] = source
+        if value.get('route') in ('PROXY', 'DIRECT', 'BLOCK', 'UNKNOWN'):
+            evidence['route'] = value['route']
+        return {**evidence, **{key: value.get(key) for key in check_fields},
                 'timings': {key: value.get('timings', {}).get(key) for key in timing_fields},
                 'connection': {key: value.get('connection', {}).get(key) for key in connection_fields}}
 

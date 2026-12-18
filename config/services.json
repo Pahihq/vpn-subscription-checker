@@ -228,5 +228,11 @@
       "required": false
     }
   ],
-  "include_banks": true
+  "include_banks": true,
+  "ip_fallback_urls": [
+    [
+      "https://www.cloudflare.com/cdn-cgi/trace"
+    ],
+    []
+  ]
 }
