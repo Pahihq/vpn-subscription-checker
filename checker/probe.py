@@ -16,6 +16,9 @@ from .xray import xray_session, XrayConfigError, XrayRuntimeError
 DEFAULT_IP_URLS = ["https://api.ipify.org?format=json", "https://ipaddress.ai/json"]
 DEFAULT_DOH_URL = "https://cloudflare-dns.com/dns-query"
 MAX_BODY = 262144
+BANK_CA_BUNDLE = "/usr/local/share/vpn-checker/bank-ca.pem"
+BROWSER_USER_AGENT = ("Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 "
+                      "(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36")
 
 
 def _url(value):
@@ -88,6 +91,8 @@ def validate_checks(raw):
         if isinstance(limit, bool) or not isinstance(limit, int) or not 1 <= limit <= MAX_BODY or (kind == "media" and limit > 1024):
             raise ValueError("invalid max_body_bytes")
         item["max_body_bytes"] = limit
+        if not isinstance(item.get('status_only', False), bool) or (item.get('status_only') and kind != 'http'):
+            raise ValueError('status_only requires an HTTP status check')
         if not isinstance(item.get("required", False), bool):
             raise ValueError("required must be boolean")
         status = item.get("expected_status", 206 if kind == "media" else 200)
@@ -138,7 +143,7 @@ def location_fields(data):
     return result
 
 
-def _curl(url, proxy, timeout, media=False, dns=False, max_body_bytes=MAX_BODY, gemini_key=None, head=False, bypass_rate_limit=False):
+def _curl(url, proxy, timeout, media=False, dns=False, max_body_bytes=MAX_BODY, gemini_key=None, head=False, bypass_rate_limit=False, user_agent=None, ca_bundle=None, status_only=False):
     # -q must be first: ignore curlrc. Explicit empty noproxy defeats both
     # NO_PROXY and no_proxy, including wildcard values inherited from the host.
     with tempfile.TemporaryDirectory() as directory:
@@ -147,9 +152,17 @@ def _curl(url, proxy, timeout, media=False, dns=False, max_body_bytes=MAX_BODY, 
         stderr_path = os.path.join(directory, "stderr")
         cmd = [shutil.which("curl") or "curl", "-q", "--config", "-", "--globoff", "--silent", "--show-error",
                "--noproxy", "", "--proto", "=https", "--max-time", str(timeout),
-               "--connect-timeout", str(timeout), "--max-filesize", str(max_body_bytes),
+               "--connect-timeout", str(timeout),
                "--dump-header", headers_path,
                "--output", body_path, "--write-out", "%{json}"]
+        if not head:
+            cmd += ['--max-filesize', str(max_body_bytes)]
+        if user_agent:
+            cmd += ['--user-agent', user_agent]
+        if ca_bundle:
+            cmd += ['--cacert', ca_bundle]
+        if status_only:
+            cmd += ['--range', '0-1023']
         if not bypass_rate_limit:
             cmd += transfer_limit()
         if head:
@@ -189,6 +202,12 @@ def _curl(url, proxy, timeout, media=False, dns=False, max_body_bytes=MAX_BODY, 
                     body = f.read(max_body_bytes + 1)
             except FileNotFoundError:
                 body = b""
+            if (status_only and proc.returncode in (0, 63)
+                    and 100 <= metrics.get('http_code', 0) <= 599
+                    and metrics.get('ssl_verify_result') == 0):
+                # GET status probes intentionally stop at the size cap. This proves
+                # HTTP availability, never the contents or a complete page load.
+                return metrics, b'', ''
             if len(body) > max_body_bytes:
                 return metrics, b"", "response too large"
             error = "" if proc.returncode == 0 else "response too large" if proc.returncode == 63 else "network error"
@@ -332,8 +351,14 @@ def _request_route(proxy, url, routing=None):
     return 'UNKNOWN' if routing else 'PROXY'
 
 
-def _service(service, proxy, timeout, deadline, doh_url=DEFAULT_DOH_URL, routing=None):
+def _service(service, proxy, timeout, deadline, doh_url=DEFAULT_DOH_URL, routing=None, bank_hosts=()):
     options = {"head": True} if service["kind"] == "head" else {}
+    if service['kind'] != 'gemini' and routing and (routing[1] or any(rule.get('outboundTag') == 'direct' for rule in routing[0].get('rules', []))):
+        options['user_agent'] = BROWSER_USER_AGENT
+    if urlsplit(service['url']).hostname in bank_hosts:
+        options['ca_bundle'] = BANK_CA_BUNDLE
+    if service.get('status_only'):
+        options['status_only'] = True
     if service["kind"] == "gemini":
         key = os.getenv("GEMINI_API_KEY", "").strip()
         if not re.fullmatch(r"[a-zA-Z0-9_-]+", key):
@@ -346,7 +371,7 @@ def _service(service, proxy, timeout, deadline, doh_url=DEFAULT_DOH_URL, routing
     status = "FAILED"
     if code in (403, 429):
         status = "RESTRICTED"
-    elif not error and service["kind"] == "head":
+    elif not error and (service["kind"] == "head" or service.get("status_only")):
         status = "OK" if 200 <= code < 300 or code in (301, 302, 303, 307, 308) else "FAILED"
     elif not error and service["kind"] == "gemini":
         status = _gemini_status(code, body)
@@ -369,7 +394,7 @@ def _service(service, proxy, timeout, deadline, doh_url=DEFAULT_DOH_URL, routing
     connection = _connection(metrics, error)
     route = _request_route(proxy, service["url"], routing)
     hostname = urlsplit(service["url"]).hostname
-    if service["kind"] == "head":
+    if service["kind"] == "head" or service.get("status_only"):
         dns, doh_evidence = "NOT CHECKED", False
     else:
         try:
@@ -387,11 +412,11 @@ def _run_services(checks, proxy, deadline, ip_verified):
     def run(service):
         if time.monotonic() >= deadline:
             return _skipped(service)
-        return _service(service, proxy, checks["timeout_seconds"], deadline, checks["doh_url"], checks.get("routing"))
+        return _service(service, proxy, checks["timeout_seconds"], deadline, checks["doh_url"], checks.get("routing"), checks.get("bank_hosts", ()))
 
     services = checks["services"]
     # Preserve ordering and prioritize full probes over bulk HEAD requests.
-    rows = [run(item) if item["kind"] != "head" else None for item in services]
+    rows = [run(item) if item["kind"] != "head" and not item.get("status_only") else None for item in services]
     pending = [i for i, row in enumerate(rows) if row is None]
     if pending:
         reachable = bool(checks.get("routing")) or ip_verified or not any(rows) or any(row and row.get("traffic_observed") for row in rows)

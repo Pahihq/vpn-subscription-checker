@@ -5,3 +5,6 @@
 !checker/*.py
 !checker/web/
 !checker/web/*
+!deploy/
+!deploy/certs/
+!deploy/certs/*.crt

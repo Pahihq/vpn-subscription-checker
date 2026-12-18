@@ -113,9 +113,13 @@ def read_checks(directory: Path, overrides=None) -> dict:
             for name, host in banks.items():
                 if not re.fullmatch(r'(?:[a-z0-9-]+[.])+[a-z0-9-]+', host):
                     raise ValueError
-                services.append(dict(name=name, kind='head', url=f'https://{host}/'))
+                item = dict(name=name, kind='head', url=f'https://{host}/')
+                if host == 'www.vtb.ru':
+                    item.update(kind='http', status_only=True, max_body_bytes=1024)
+                services.append(item)
         checks = validate_checks(raw)
         checks['bank_names'] = [name.strip() for name in banks]
+        checks['bank_hosts'] = list(banks.values())
         return checks
     except (OSError, ValueError, TypeError):
         raise ValueError('Проверьте services.json и banks.json') from None
