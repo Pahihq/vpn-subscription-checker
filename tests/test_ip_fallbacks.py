@@ -32,9 +32,26 @@ class FallbackTests(unittest.TestCase):
         rules, _ = checks['routing']
         self.assertIn('full:www.cloudflare.com', rules['rules'][0]['domain'])
         self.assertEqual(rules['rules'][0]['outboundTag'], 'proxy')
-        for fallbacks in ([['https://ifconfig.co/other'], []], [[], ['https://api.ipify.org/other']], [[], [], []]):
+        for fallbacks in ([['https://ipaddress.ai/other'], []], [[], ['https://api.ipify.org/other']], [[], [], []]):
             with self.assertRaises(ValueError):
                 probe.validate_checks({'ip_fallback_urls': fallbacks})
+
+    def test_alternative_provider_preserves_geolocation_and_uses_reserve(self):
+        checks = probe.validate_checks({'retries': 1, 'ip_fallback_urls': [[], ['https://postman-echo.com/ip']]})
+        good = ({'http_code': 200}, b'1.1.1.1', '')
+        metadata = ({'http_code': 200}, b'{"ip":"1.1.1.1","country_iso":"DE","latitude":50,"longitude":10,"asn":"AS123","secret":"private"}', '')
+        with patch.object(probe, 'xray_session', session), patch.object(probe, '_curl', side_effect=[good, metadata]):
+            result = probe.check_endpoint({}, checks, 'xray')
+        self.assertEqual(result['status'], 'ONLINE')
+        self.assertEqual(result['geo_country'], 'DE')
+        self.assertEqual(result['latitude'], 50)
+        self.assertNotIn('secret', result)
+        failure = ({'_exit_code': 35}, b'', 'network error')
+        with patch.object(probe, 'xray_session', session), patch.object(probe, '_curl', side_effect=[good, failure, good]):
+            result = probe.check_endpoint({}, checks, 'xray')
+        self.assertEqual(result['status'], 'ONLINE')
+        self.assertEqual([row['provider'] for row in result['health_checks']], [1, 2, 2])
+        self.assertEqual(result['health_checks'][-1]['source'], 'postman-echo.com')
 
     def test_access_log_is_authoritative_and_does_not_leak_destinations(self):
         with tempfile.TemporaryDirectory() as directory:

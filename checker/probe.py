@@ -13,7 +13,7 @@ from urllib.parse import urlsplit, quote
 from .routing import routing_rules
 from .xray import xray_session, XrayConfigError, XrayRuntimeError
 
-DEFAULT_IP_URLS = ["https://api.ipify.org?format=json", "https://ifconfig.co/json"]
+DEFAULT_IP_URLS = ["https://api.ipify.org?format=json", "https://ipaddress.ai/json"]
 DEFAULT_DOH_URL = "https://cloudflare-dns.com/dns-query"
 MAX_BODY = 262144
 
@@ -432,7 +432,7 @@ def check_endpoint(endpoint, checks, xray_binary):
                         code = metrics.get("http_code", 0)
                         ip = _ip(body) if not error and code == 200 else None
                         timings = _timings(metrics)
-                        if ip and urlsplit(url).hostname == "ifconfig.co":
+                        if ip:
                             locations[ip] = _location(body)
                         observations.append((ip, code, timings))
                         result["health_checks"].append({

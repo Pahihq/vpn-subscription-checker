@@ -1,7 +1,7 @@
 {
   "ip_urls": [
     "https://api.ipify.org?format=json",
-    "https://ifconfig.co/json"
+    "https://ipaddress.ai/json"
   ],
   "retries": 3,
   "timeout_seconds": 5,
@@ -233,6 +233,8 @@
     [
       "https://www.cloudflare.com/cdn-cgi/trace"
     ],
-    []
+    [
+      "https://postman-echo.com/ip"
+    ]
   ]
 }
