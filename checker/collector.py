@@ -1,3 +1,5 @@
+import base64
+import binascii
 import hashlib
 import json
 import logging
@@ -26,6 +28,7 @@ class Subscription:
     country: str
     user_agent: str
     allow_empty: bool
+    title: str = ''
 
     @property
     def fingerprint(self) -> bytes:
@@ -63,6 +66,9 @@ def validate_subscriptions(raw) -> list[Subscription]:
             country = value.get('country', '')
             agent = value.get('user_agent', 'v2rayN')
             allow_empty = value.get('allow_empty', False)
+            title = value.get('title', '')
+            if not isinstance(title, str) or len(title) > 256 or any(ord(c) < 32 for c in title):
+                raise ValueError
             if not isinstance(name, str) or not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9_-]{0,47}', name):
                 raise ValueError
             if name in seen:
@@ -84,7 +90,7 @@ def validate_subscriptions(raw) -> list[Subscription]:
         except (KeyError, ValueError):
             raise ValueError(f'Некорректная запись подписки №{index}') from None
         seen.add(name)
-        subscriptions.append(Subscription(name, url, country, agent, allow_empty))
+        subscriptions.append(Subscription(name, url, country, agent, allow_empty, title))
     return subscriptions
 
 
@@ -115,23 +121,57 @@ def read_checks(directory: Path, overrides=None) -> dict:
         raise ValueError('Проверьте services.json и banks.json') from None
 
 
-def fetch_subscription(subscription: Subscription) -> bytes:
+def fetch_subscription(subscription: Subscription, *, metadata=False):
     # Keep the tokenized URL out of the process command line.
     url = subscription.url.replace('\\', '\\\\').replace('"', '\\"')
     try:
-        response = subprocess.run(
-            [shutil.which('curl') or 'curl', '-q', '--config', '-', '--globoff', '--noproxy', '*', '--silent', '--fail',
-             '--location', '--max-redirs', '4', '--proto', '=https', '--proto-redir', '=https',
-             '--connect-timeout', '5', '--max-time', '20', '--max-filesize', str(FEED_LIMIT),
-             '--user-agent', subscription.user_agent, *transfer_limit()],
-            input=f'url = "{url}"\n'.encode('ascii'),
-            stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=22, check=True,
-        )
+        with tempfile.TemporaryDirectory() as directory:
+            headers = Path(directory) / 'headers'
+            response = subprocess.run(
+                [shutil.which('curl') or 'curl', '-q', '--config', '-', '--globoff', '--noproxy', '*', '--silent', '--fail',
+                 '--location', '--max-redirs', '4', '--proto', '=https', '--proto-redir', '=https',
+                 '--connect-timeout', '5', '--max-time', '20', '--max-filesize', str(FEED_LIMIT),
+                 '--user-agent', subscription.user_agent,
+                 *(['--dump-header', str(headers)] if metadata else []), *transfer_limit()],
+                input=f'url = "{url}"\n'.encode('ascii'),
+                stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=22, check=True,
+            )
+            header_bytes = headers.read_bytes() if metadata else b''
     except (OSError, subprocess.SubprocessError):
         raise ValueError('Не удалось загрузить подписку по HTTPS') from None
     if len(response.stdout) > FEED_LIMIT:
         raise ValueError('Превышен допустимый размер подписки')
+    if metadata:
+        return response.stdout, subscription_title(header_bytes, subscription.url)
     return response.stdout
+
+
+def subscription_title(headers: bytes, url: str) -> str:
+    # Use only the final response after redirects, never a redirect's profile name.
+    block = headers.replace(b'\r\n', b'\n').strip().split(b'\n\n')[-1]
+    fields = {}
+    for line in block.splitlines():
+        key, sep, value = line.partition(b':')
+        if sep:
+            fields[key.lower()] = value.strip()
+    title = ''
+    value = fields.get(b'profile-title', b'')
+    try:
+        if value.lower().startswith(b'base64:'):
+            value = base64.b64decode(value[7:] + b'=' * (-len(value[7:]) % 4), validate=True)
+        title = value.decode('utf-8').strip()
+    except (ValueError, UnicodeError, binascii.Error):
+        pass
+    if not title:
+        from email.message import Message
+        message = Message()
+        message['Content-Disposition'] = fields.get(b'content-disposition', b'').decode('latin-1')
+        title = message.get_filename() or ''
+    # Metadata is untrusted. Never echo a tokenized URL as a display name.
+    if (not title or len(title) > 256 or any(ord(c) < 32 or ord(c) == 127 for c in title)
+            or '://' in title or url in title):
+        return urlsplit(url).hostname or ''
+    return title
 
 
 def parse_feed(body: bytes, subscription: Subscription) -> list[Endpoint]:

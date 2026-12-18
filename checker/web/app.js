@@ -38,6 +38,7 @@ function clock(value) {
   return value ? new Date(value).toLocaleTimeString('ru-RU', {hour: '2-digit', minute: '2-digit'}) : '—';
 }
 function fullDate(value) { return value ? new Date(value).toLocaleString('ru-RU') : '—'; }
+function subscriptionTitle(id) { return snapshot?.subscription_titles?.[id] || id; }
 function identity(row) { return `${row.subscription}/${row.key}`; }
 function badge(status) {
   const type = ['ONLINE', 'OK'].includes(status) ? '' : ['OFFLINE', 'CONFIG ERROR', 'FAILED', 'INVALID RESPONSE'].includes(status) ? 'bad' : ['UNKNOWN', 'NOT CHECKED'].includes(status) ? 'unknown' : 'warn';
@@ -110,7 +111,7 @@ function renderRows() {
     (statusFilter !== 'attention' || row.status !== 'ONLINE') &&
     (!$('subscription-filter').value || row.subscription === $('subscription-filter').value) &&
     (!$('protocol-filter').value || row.protocol === $('protocol-filter').value) &&
-    (!search || [row.name, row.server, row.country, row.protocol, row.transport, row.subscription].join(' ').toLocaleLowerCase('ru-RU').includes(search))
+    (!search || [row.name, row.server, row.country, row.protocol, row.transport, subscriptionTitle(row.subscription)].join(' ').toLocaleLowerCase('ru-RU').includes(search))
   );
   rows.sort((a, b) => {
     if ($('sort').value === 'latency') return (a.latency_ms ?? Infinity) - (b.latency_ms ?? Infinity) || String(a.name).localeCompare(String(b.name), 'ru');
@@ -127,7 +128,7 @@ function renderRows() {
     name.title = row.name;
     const subtitle = el('span', 'node-subtitle');
     subtitle.append(document.createTextNode((row.protocol || '—').toUpperCase()), el('span', 'separator', '·'), document.createTextNode(row.server || 'Адрес не определён'));
-    subtitle.title = `${row.subscription} · ${row.transport || '—'} · ${row.security || '—'}`;
+    subtitle.title = `${subscriptionTitle(row.subscription)} · ${row.transport || '—'} · ${row.security || '—'}`;
     description.append(name, subtitle);
     node.append(description);
     cell.append(node);
@@ -176,7 +177,7 @@ function renderSubscriptions() {
     const rows = cycle.results.filter(row => row.subscription === name);
     const node = el('article', 'subscription-row');
     const title = el('div');
-    title.append(el('h3', '', name), el('p', '', fresh ? 'Подписка загружена в последнем цикле.' : 'Загрузка не удалась. Используется кеш, если он доступен.'));
+    title.append(el('h3', '', subscriptionTitle(name)), el('p', '', fresh ? 'Подписка загружена в последнем цикле.' : 'Загрузка не удалась. Используется кеш, если он доступен.'));
     const stats = el('div', 'subscription-stats');
     const state = badge(fresh ? 'OK' : 'FAILED');
     state.lastChild.textContent = fresh ? 'Обновлена' : 'Ошибка обновления';
@@ -213,7 +214,7 @@ function renderDetails() {
   $('detail-meta').replaceChildren(meta);
   const body = document.createDocumentFragment();
   body.append(facts([
-    ['Сервер', row.server], ['Страна', row.country], ['Подписка', row.subscription], ['Внешний IP', row.exit_ip],
+    ['Сервер', row.server], ['Страна', row.country], ['Подписка', subscriptionTitle(row.subscription)], ['Внешний IP', row.exit_ip],
     ['Задержка проверки IP', ms(row.latency_ms)], ['Данные подписки', row.fresh ? 'Обновлены' : 'Кеш / ошибка загрузки'],
     ['Сеть выхода', [row.asn, row.asn_org].filter(Boolean).join(' ') || '—'], ['Страна выхода', row.geo_country || '—'],
     ['Проверено', fullDate(single && spot.row ? spot.at : snapshot.cycle.finished_at)], ['Попыток проверки IP', row.attempts],
@@ -385,10 +386,13 @@ async function refresh() {
     text('sync-note', `Обновлено в ${clock(new Date())}`);
     $('sync-dot').className = 'dot';
     updateSummary();
-    const signature = JSON.stringify(snapshot.cycle);
+    const signature = JSON.stringify([snapshot.cycle, snapshot.subscription_titles]);
     if (signature !== lastCycle) {
       lastCycle = signature;
       updateOptions('subscription-filter', Object.keys(snapshot.cycle?.subscriptions || {}), 'Все подписки');
+      for (const option of $('subscription-filter').options) {
+        if (option.value) option.textContent = subscriptionTitle(option.value);
+      }
       updateOptions('protocol-filter', (snapshot.cycle?.results || []).map(row => row.protocol), 'Все протоколы');
       // Preserve keyboard focus when a new cycle replaces table rows.
       const focused = document.activeElement?.dataset.open;

@@ -45,7 +45,9 @@ def web_snapshot(state, interval):
     return {
         **({'history': state['history']} if 'history' in state else {}),
         **({'insights': state['insights']} if 'insights' in state else {}),
-        **({'control': state['control'].status()} if 'control' in state else {}),
+        **({'control': state['control'].status(),
+            'subscription_titles': state['control'].subscription_titles()}
+           if 'control' in state else {}),
         'interval_seconds': interval,
         'scan': {key: value.isoformat() if hasattr(value, 'isoformat') else value
                  for key, value in state.get('scan', {}).items() if key in ('running', 'started_at', 'next_at')},

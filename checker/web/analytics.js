@@ -22,7 +22,7 @@ const renderAnalytics = (() => {
     const button = el('button', 'an-open', row.name);
     button.type = 'button';
     button.dataset.open = identity(row);
-    button.append(el('small', '', row.subscription));
+    button.append(el('small', '', subscriptionTitle(row.subscription)));
     return button;
   }
   function hint(value) { return el('p', 'an-hint', value); }
@@ -60,7 +60,7 @@ const renderAnalytics = (() => {
 
     const states = {OK:['✓','good'], RESTRICTED:['!','warn'], FAILED:['×','bad'], 'INVALID RESPONSE':['?','bad']};
     function draw() {
-      const shown = rows.filter(r => [r.name,r.subscription,r.server].join(' ').toLowerCase().includes(search.trim().toLowerCase()));
+      const shown = rows.filter(r => [r.name,subscriptionTitle(r.subscription),r.server].join(' ').toLowerCase().includes(search.trim().toLowerCase()));
       page = Math.max(0, Math.min(page, Math.ceil(shown.length/pageSize)-1));
       const start = page * pageSize;
       back.disabled = page === 0;

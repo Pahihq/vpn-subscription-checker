@@ -1,6 +1,7 @@
 'use strict';
 
 const controls = (() => {
+  let editingSubscription = null;
   let tab, requestId = 0, checking = false, poll, installEvent;
   const configTabs = ['schedule','routing','subscriptions'];
   const feedback = (msg = '', error = false) => {
@@ -32,12 +33,11 @@ const controls = (() => {
     $('sub-form').reset();
     $('sub-form').hidden = false;
     text('sub-title', sub ? 'Изменить подписку' : 'Новая подписка');
-    $('sub-id').value = sub?.id || '';
-    $('sub-id').readOnly = !!sub;
+    editingSubscription = sub?.id || null;
     $('sub-url').required = !sub;
-    $('sub-country').value = sub?.country || '';
-    $('sub-empty').checked = !!sub?.allow_empty;
-    $(sub ? 'sub-url' : 'sub-id').focus();
+    text('url-hint', sub ? 'Оставьте поле пустым, чтобы сохранить текущую ссылку. При замене название загрузится заново.' :
+      'Название загрузится из подписки. Ссылка хранится приватно и не отображается после сохранения.');
+    $('sub-url').focus();
     feedback();
   }
 
@@ -75,16 +75,15 @@ const controls = (() => {
     list.replaceChildren();
     for (const sub of data.subscriptions) {
       const item = el('div','ctl-item');
-      const name = el('strong','',sub.id);
-      if (sub.country) name.append(el('small','',sub.country));
+      const name = el('strong','',sub.title || sub.id);
       const editButton = button('Изменить', () => edit(sub));
-      editButton.setAttribute('aria-label', 'Изменить подписку ' + sub.id);
+      editButton.setAttribute('aria-label', 'Изменить подписку ' + (sub.title || sub.id));
       item.append(name,editButton,button('Удалить', () => {
-        if (confirm('Исключить подписку «' + sub.id + '» из следующих проверок?')) save({action:'delete', id:sub.id});
+        if (confirm('Исключить подписку «' + (sub.title || sub.id) + '» из следующих проверок?')) save({action:'delete', id:sub.id});
       }));
       list.append(item);
     }
-    if (!list.childElementCount) list.append(el('p','ctl-note','Нет активных подписок. Добавьте источник или верните список из файла.'));
+    if (!list.childElementCount) list.append(el('p','ctl-note','Нет активных подписок. Добавьте ссылку на подписку.'));
     const profile = data.routing;
     $('route-default').value = !profile ? 'off' : profile.GlobalProxy ? 'proxy' : 'direct';
     $('strategy').value = profile?.DomainStrategy || 'AsIs';
@@ -108,6 +107,7 @@ const controls = (() => {
     const current = ++requestId;
     const container = $(tab+'-view');
     container.inert = true;
+    if (value?.url && ['add','edit'].includes(value.action)) feedback('Загружаем подписку и название…');
     try {
       const data = await api('control', value);
       if (requestId !== current) return;
@@ -123,7 +123,7 @@ const controls = (() => {
     } catch (e) {
       if (requestId !== current) return;
       const hint = tab === 'routing' ? ' Допустимы домены, IP, CIDR, geoip и geosite.' :
-        tab === 'subscriptions' ? ' Проверьте уникальность ID и ссылку HTTPS.' : '';
+        tab === 'subscriptions' ? ' Проверьте HTTPS-ссылку и доступность подписки.' : '';
       feedback((value ? 'Не удалось сохранить. ' : 'Не удалось загрузить настройки. ') + e.message + hint, true);
       if (!value) {
         const status = $('ctl-feedback');
@@ -196,9 +196,8 @@ const controls = (() => {
     };
     $('sub-form').onsubmit = event => {
       event.preventDefault();
-      save({action: $('sub-id').readOnly ? 'edit' : 'add', id: $('sub-id').value.trim(),
-        url: $('sub-url').value.trim(), country: $('sub-country').value.trim().toUpperCase(),
-        allow_empty: $('sub-empty').checked});
+      save({action: editingSubscription ? 'edit' : 'add',
+        ...(editingSubscription ? {id: editingSubscription} : {}), url: $('sub-url').value.trim()});
     };
     $('schedule-form').onsubmit = event => {
       event.preventDefault();

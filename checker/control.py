@@ -1,10 +1,11 @@
 """Private configuration overrides and a single-slot scheduler mailbox."""
+import hashlib
 import ipaddress
 import json
 import re
 from threading import RLock
 
-from .collector import read_settings, write_cache
+from .collector import read_settings, write_cache, validate_subscriptions, fetch_subscription, parse_feed
 from .routing import decode_profile, routing_rules
 
 
@@ -64,6 +65,21 @@ class Control:
         with self.lock:
             return read_settings(self.directory, self.data)
 
+    def subscription_titles(self):
+        with self.lock:
+            raw = self.data.get('subscriptions')
+            if raw is None:
+                try:
+                    raw = json.loads((self.directory / 'subscriptions.json').read_text('utf-8-sig'))
+                except (OSError, ValueError):
+                    return {}
+            if raw == []:
+                return {}
+            try:
+                return {sub.name: sub.title or sub.name for sub in validate_subscriptions(raw)}
+            except (TypeError, ValueError):
+                return {}
+
     def snapshot(self):
         with self.lock:
             subs, _ = self.settings()
@@ -73,12 +89,24 @@ class Control:
                 route = json.loads((self.directory / 'services.json').read_text('utf-8-sig')).get('routing')
             return {'interval': self.interval, 'overrides': list(self.data),
                     'routing': editable_profile(route),
-                    'subscriptions': [{'id': sub.name, 'country': sub.country,
+                    'subscriptions': [{'id': sub.name, 'title': sub.title or sub.name, 'country': sub.country,
                                        'allow_empty': sub.allow_empty} for sub in subs]}
 
     def update(self, value):
         if not isinstance(value, dict):
             raise ValueError
+        value = value.copy()
+        automatic = value.get('action') == 'add' and 'id' not in value
+        title = None
+        if automatic or (value.get('action') == 'edit' and value.get('url')):
+            url = value.get('url')
+            if not isinstance(url, str):
+                raise ValueError
+            if automatic:
+                value['id'] = 'sub-' + hashlib.sha256(url.encode()).hexdigest()[:16]
+            candidate = validate_subscriptions([{'id': value.get('id'), 'url': url}])[0]
+            body, title = fetch_subscription(candidate, metadata=True)
+            parse_feed(body, candidate)
         with self.lock:
             data = self.data.copy()
             op = value.get('action')
@@ -95,14 +123,18 @@ class Control:
             elif op in ('add', 'edit', 'delete'):
                 subs, _ = self.settings()
                 items = {s.name: dict(id=s.name, url=s.url, country=s.country, user_agent=s.user_agent,
-                                      allow_empty=s.allow_empty) for s in subs}
+                                      allow_empty=s.allow_empty, title=s.title) for s in subs}
                 name = value.get('id')
                 if not isinstance(name, str) or (op == 'add') == (name in items):
                     raise ValueError
                 if op == 'delete':
                     del items[name]
                 else:
+                    if any(s['url'] == value.get('url') and key != name for key, s in items.items()):
+                        raise ValueError
                     item = items.setdefault(name, {'id': name})
+                    if title is not None:
+                        item['title'] = title
                     if value.get('url'):
                         item['url'] = value['url']
                     for key in ('country', 'allow_empty'):

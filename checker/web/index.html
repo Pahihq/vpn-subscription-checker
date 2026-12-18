@@ -69,13 +69,9 @@
         <div id="configured-subs"></div>
         <form class="ctl-panel" id="sub-form" autocomplete="off" hidden>
           <h3 id="sub-title">Новая подписка</h3>
-          <div class="ctl-grid">
-            <label>ID подписки<input id="sub-id" required maxlength="48" pattern="[A-Za-z0-9][A-Za-z0-9_\-]{0,47}" placeholder="primary"></label>
-            <label>Страна по умолчанию<input id="sub-country" maxlength="2" pattern="[a-zA-Z]{2}" placeholder="Код из двух букв"></label>
-          </div>
-          <label>Ссылка HTTPS<input id="sub-url" type="password" maxlength="8192" autocomplete="new-password" spellcheck="false" placeholder="https://…" aria-describedby="url-hint"></label>
-          <p id="url-hint" class="ctl-note">Сохранённые ссылки скрыты. При редактировании оставьте поле пустым, чтобы сохранить адрес.</p>
-          <label class="inline"><input id="sub-empty" type="checkbox"> Разрешить пустой ответ с удалением узлов</label>
+          <label for="sub-url">Ссылка подписки</label>
+          <input id="sub-url" name="subscription-url" type="url" inputmode="url" maxlength="8192" autocomplete="off" autocapitalize="none" spellcheck="false" placeholder="https://…" aria-describedby="url-hint" required>
+          <p id="url-hint" class="ctl-note">Название загрузится из подписки. Ссылка хранится приватно и не отображается после сохранения.</p>
           <div class="ctl-actions"><button class="button primary">Сохранить</button><button type="button" class="button" id="cancel-sub">Отмена</button></div>
         </form>
         <p class="ctl-note">Добавьте источники здесь. Ссылки хранятся в приватном томе. Новый состав появится после полной проверки.</p>
