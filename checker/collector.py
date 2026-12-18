@@ -14,6 +14,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from urllib.parse import urlsplit
 
+from .xray_json import public_balancer
+from .probe_cache import ServiceProbeCache
 from .probe import check_endpoint, location_fields, validate_checks, transfer_limit
 from .xray import Endpoint, parse_subscription
 
@@ -64,7 +66,7 @@ def validate_subscriptions(raw) -> list[Subscription]:
                 raise ValueError
             name, url = value['id'], value['url']
             country = value.get('country', '')
-            agent = value.get('user_agent', 'v2rayN')
+            agent = value.get('user_agent', 'Happ')
             allow_empty = value.get('allow_empty', False)
             title = value.get('title', '')
             if not isinstance(title, str) or len(title) > 256 or any(ord(c) < 32 for c in title):
@@ -182,8 +184,7 @@ def parse_feed(body: bytes, subscription: Subscription) -> list[Endpoint]:
     if subscription.allow_empty and not body.strip():
         return []
     endpoints = list({endpoint.key: endpoint for endpoint in parse_subscription(body)}.values())
-    if not endpoints:
-        raise ValueError('Пустая подписка')
+    # An otherwise valid feed may consist solely of intentionally excluded auto profiles.
     return endpoints
 
 
@@ -230,6 +231,8 @@ def run_cycle(
     subscriptions: list[Subscription], checks: dict, cache: Path, workers: int, xray_binary: str,
     stop, target=None,
 ) -> tuple[dict[str, bool], list[dict]]:
+    checks = {**checks, '_site_cache': ServiceProbeCache()}
+
     def fetch(sub):
         return refresh(sub, cache) if not stop.is_set() else (False, [])
 
@@ -242,19 +245,24 @@ def run_cycle(
                     if target is None or sub.name == target.partition('/')[0]]
         jobs = {}
         probes = []
+        pending = []
         for sub, request in requests:
             fresh, endpoints = request.result()
             refreshed[sub.name] = fresh
             for endpoint in endpoints:
-                if target is not None and target != f'{sub.name}/{endpoint.key}':
-                    continue
-                # key is the hash of the full outbound, independent of its subscription label.
-                if endpoint.key not in jobs:
-                    jobs[endpoint.key] = pool.submit(probe, endpoint)
-                probes.append((sub, endpoint, jobs[endpoint.key]))
+                if target is None or target == f'{sub.name}/{endpoint.key}':
+                    pending.append((sub, endpoint))
+        representatives = {}
+        for sub, endpoint in pending:
+            identity = endpoint.key
+            if identity not in jobs:
+                jobs[identity] = pool.submit(probe, endpoint)
+                representatives[identity] = sub, endpoint
+            probes.append((sub, endpoint, jobs[identity], representatives[identity]))
 
         results = []
-        for sub, endpoint, job in probes:
+        for sub, endpoint, job, representative in probes:
+            reused = representative != (sub, endpoint)
             try:
                 result = job.result()
                 if result is None:
@@ -267,7 +275,10 @@ def run_cycle(
                 }
             results.append({
                 **result, 'subscription': sub.name, 'key': endpoint.key, 'name': endpoint.name,
-                'server': endpoint.server, 'protocol': endpoint.protocol, 'transport': endpoint.transport,
+                **({'balancer': public_balancer(endpoint)} if endpoint.balancer else {}),
+                **({'shared_probe': {'subscription': representative[0].name, 'key': representative[1].key,
+                                    'name': representative[1].name}} if reused else {}),
+                'server': endpoint.server, 'server_port': (endpoint.outbound or {}).get('settings', {}).get('port'), 'protocol': endpoint.protocol, 'transport': endpoint.transport,
                 'security': endpoint.security, 'country': endpoint.country or sub.country,
                 'routed_locally': bool(checks.get('routing') and (
                     checks['routing'][1] or any(rule.get('outboundTag') in ('direct', 'block')

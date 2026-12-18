@@ -34,6 +34,8 @@ class Endpoint:
     country: str
     outbound: dict | None = field(repr=False)
     error: str | None
+    balancer: dict | None = field(default=None, repr=False)
+    members: tuple = field(default=(), repr=False)
 
 
 class XrayConfigError(Exception):
@@ -235,17 +237,29 @@ def _endpoint(uri: str) -> Endpoint:
         return Endpoint(key, "Invalid server", "", protocol, transport, security, "", None, "Unsupported or invalid configuration")
 
 
+def automatic_profile(name: str) -> bool:
+    # Flags, emoji, punctuation and numbering may precede the original title.
+    title = re.sub(r'^[\W_\d]+', '', name, flags=re.UNICODE).casefold()
+    return bool(re.match(r'(?:автоматическ(?:ий|ого|ое|ая)\s+(?:выбор|подбор)|авто[\s_-]*выбор|auto[\s_-]*(?:select(?:ion)?|pick|best)|automatic[\s_-]*(?:select(?:ion)?|choice))\b', title))
+
+
 def parse_subscription(body: bytes) -> list[Endpoint]:
     try:
         text = body.decode("utf-8-sig").strip()
-        if not text or text.lstrip().startswith(("<", "{", "[")):
+        if text.startswith(("{", "[")):
+            from .xray_json import parse_json_subscription
+            return parse_json_subscription(text)
+        if not text or text.lstrip().startswith("<"):
             raise ValueError("Invalid subscription")
         if "://" not in text:
             text = _b64("".join(text.split())).decode("utf-8-sig").strip()
+            if text.startswith(("{", "[")):
+                from .xray_json import parse_json_subscription
+                return parse_json_subscription(text)
         lines = [line.strip() for line in text.splitlines() if line.strip() and not line.lstrip().startswith("#")]
         if not lines or any(not re.match(r"^[A-Za-z][A-Za-z0-9+.-]*://", line) for line in lines):
             raise ValueError("Invalid subscription")
-        return [_endpoint(line) for line in lines]
+        return [ep for line in lines if not automatic_profile((ep := _endpoint(line)).name)]
     except (UnicodeError, ValueError) as exc:
         raise ValueError("Invalid subscription") from None
 
@@ -283,15 +297,15 @@ class ProxyURL(str):
             return 'UNKNOWN'
         for line in reversed(lines):
             if f'accepted {destination} ' in line:
-                match = re.search(r'\[probe (?:->|>>) (proxy|direct|block)\]', line)
+                match = re.search(r'\[probe (?:->|>>) (proxy|direct|block|member-[0-9]+)\]', line)
                 if match:
-                    return match[1].upper()
+                    return 'PROXY' if match[1].startswith('member-') else match[1].upper()
         return 'UNKNOWN'
 
 
 @contextmanager
 def xray_session(endpoint: Endpoint, binary: str, routing=None):
-    if endpoint.error or not endpoint.outbound or endpoint.protocol not in {"vless", "vmess", "trojan", "shadowsocks", "hysteria"} or endpoint.outbound.get("protocol") != endpoint.protocol:
+    if endpoint.error or not endpoint.outbound or endpoint.protocol not in {"vless", "vmess", "trojan", "shadowsocks", "hysteria", "balancer"} or endpoint.outbound.get("protocol") != endpoint.protocol:
         raise XrayConfigError("Invalid endpoint configuration")
     process = None
     # A private temporary directory keeps credential-bearing config outside the workspace.
@@ -313,6 +327,9 @@ def xray_session(endpoint: Endpoint, binary: str, routing=None):
                 config = {"log": {"loglevel": "warning", "access": os.path.join(directory, "access.log"), "error": os.devnull}, "inbounds": [{"tag": "probe", "listen": "127.0.0.1", "port": port, "protocol": "socks", "settings": {"auth": "password", "accounts": [{"user": username, "pass": password}], "udp": False}}], "outbounds": outbounds}
                 if routing:
                     config["routing"] = rules
+                if endpoint.balancer:
+                    from .xray_json import configure_balancer
+                    configure_balancer(config, endpoint, routing)
                 fd = os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
                 with os.fdopen(fd, "w", encoding="utf-8") as f:
                     json.dump(config, f, ensure_ascii=False)

@@ -1,3 +1,4 @@
+import ipaddress
 import gzip
 import json
 import re
@@ -27,6 +28,48 @@ for asset, mime in {'js': 'text/javascript', 'css': 'text/css', 'png': 'image/pn
                  'icon-192.png', 'icon-512.png', 'icon-180.png'):
         if name.endswith('.' + asset):
             ASSETS['/' + name] = (name, mime)
+
+
+def _endpoint_extras(row):
+    result = {}
+    port = row.get('server_port')
+    if type(port) is int and 1 <= port <= 65535:
+        result['server_port'] = port
+    info = row.get('balancer')
+    if isinstance(info, dict) and info.get('strategy') in ('random', 'roundRobin', 'leastPing', 'leastLoad'):
+        members = []
+        source_members = info.get('members', [])
+        if not isinstance(source_members, list):
+            source_members = []
+        for member in source_members[:64]:
+            if not isinstance(member, dict):
+                continue
+            clean = {key: value[:253] for key, value in member.items()
+                     if key in ('name', 'server', 'protocol', 'transport') and isinstance(value, str)}
+            if type(member.get('port')) is int and 1 <= member['port'] <= 65535:
+                clean['port'] = member['port']
+            members.append(clean)
+        result['balancer'] = {'strategy': info['strategy'], 'member_count': len(members), 'members': members}
+    ips = []
+    for value in (row.get('exit_ips') or [])[:2]:
+        try:
+            ips.append(str(ipaddress.ip_address(value)))
+        except (ValueError, TypeError):
+            pass
+    if ips:
+        result['exit_ips'] = ips
+    shared = row.get('shared_probe')
+    if isinstance(shared, dict) and isinstance(shared.get('key'), str) and re.fullmatch('[a-f0-9]{64}', shared['key']):
+        result['shared_probe'] = {key: value[:100] for key, value in shared.items()
+                                  if key in ('name', 'key', 'subscription') and isinstance(value, str)}
+    if isinstance(row.get('services_shared'), bool):
+        result['services_shared'] = row['services_shared']
+    try:
+        if row.get('services_ip'):
+            result['services_ip'] = str(ipaddress.ip_address(row['services_ip']))
+    except (ValueError, TypeError):
+        pass
+    return result
 
 
 def web_snapshot(state, interval):
@@ -65,7 +108,7 @@ def web_snapshot(state, interval):
         'cycle': None if cycle is None else {
             **{key: cycle[key].isoformat() for key in ('started_at', 'finished_at', 'next_at')},
             'subscriptions': cycle['subscriptions'],
-            'results': [{**{key: row.get(key) for key in result_fields},
+            'results': [{**_endpoint_extras(row), **{key: row.get(key) for key in result_fields},
                          'services': [check(value) for value in row.get('services', [])],
                          'health_checks': [check(value) for value in row.get('health_checks', [])]}
                         for row in cycle['results']],

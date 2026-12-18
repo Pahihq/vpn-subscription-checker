@@ -137,7 +137,7 @@ class Control:
                         item['title'] = title
                     if value.get('url'):
                         item['url'] = value['url']
-                    for key in ('country', 'allow_empty'):
+                    for key in ('country', 'allow_empty', 'user_agent'):
                         if key in value:
                             item[key] = value[key]
                 data['subscriptions'] = list(items.values())

@@ -475,10 +475,24 @@ def check_endpoint(endpoint, checks, xray_binary):
                         break
             ips = [item for item in observations if item[0]]
             if ips:
+                if getattr(endpoint, "balancer", None):
+                    result["exit_ips"] = list(dict.fromkeys(item[0] for item in ips))
                 result["exit_ip"] = ips[0][0]
                 result.update(locations.get(result["exit_ip"], {}))
                 result["latency_ms"] = ips[0][2]["total_ms"]
-            result["services"] = _run_services(checks, proxy, deadline, bool(ips))
+            observed_ips = set(item[0] for item in ips)
+            site_cache = checks.get('_site_cache')
+            if site_cache is not None and len(observed_ips) == 1 and not getattr(endpoint, 'balancer', None):
+                ip = next(iter(observed_ips))
+                try:
+                    result['services'], result['services_shared'] = site_cache.get(
+                        ip, lambda: _run_services(checks, proxy, deadline, True),
+                        timeout=max(.01, deadline - time.monotonic()))
+                except TimeoutError:
+                    result['services'] = [_skipped(item) for item in checks['services']]
+                result['services_ip'] = ip
+            else:
+                result["services"] = _run_services(checks, proxy, deadline, bool(ips))
             banks = set(checks.get("bank_names", []))
             for service in result["services"]:
                 if service["name"] in banks:
@@ -494,7 +508,7 @@ def check_endpoint(endpoint, checks, xray_binary):
                 result["status"] = "DEGRADED"
             elif len(attempted_providers) == len(checks["ip_urls"]) and not traffic_observed:
                 result["status"] = "OFFLINE"
-            if result["status"] == "ONLINE" and len({row[0] for row in ips}) > 1 and len({ipaddress.ip_address(row[0]).version for row in ips}) == 1:
+            if result["status"] == "ONLINE" and not getattr(endpoint, "balancer", None) and len({row[0] for row in ips}) > 1 and len({ipaddress.ip_address(row[0]).version for row in ips}) == 1:
                 result["status"] = "DEGRADED"
             if result["status"] == "ONLINE" and any(s["required"] and s["status"] != "OK" for s in result["services"]):
                 result["status"] = "DEGRADED"

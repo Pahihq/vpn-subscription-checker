@@ -16,6 +16,7 @@ const diagnostics = {
   'NETWORK ERROR': 'Ошибка сети', 'IP LITERAL': 'IP-адрес',
 };
 const detailMessages = {
+  'Unsupported or invalid balancer configuration': 'Балансировщик распознан, но его настройки или участники не поддерживаются.',
   'Both IP checks succeeded': 'Оба независимых источника подтвердили внешний IP.',
   'Partial verification or required service failure': 'Проверка пройдена частично: ответил один источник IP или не прошёл обязательный сервис.',
   'IP checks succeeded and latency exceeds the threshold': 'Внешний IP подтверждён, задержка превышает установленный порог.',
@@ -140,7 +141,7 @@ function renderRows() {
     const name = el('span', 'node-name', row.name);
     name.title = row.name;
     const subtitle = el('span', 'node-subtitle');
-    subtitle.append(document.createTextNode((row.protocol || '—').toUpperCase()), el('span', 'separator', '·'), document.createTextNode(row.server || 'Адрес не определён'));
+    subtitle.append(document.createTextNode(row.protocol === 'balancer' ? 'Балансировщик' : (row.protocol || '—').toUpperCase()), el('span', 'separator', '·'), document.createTextNode(row.balancer ? `${row.balancer.member_count} участников · ${row.balancer.strategy}` : row.server || 'Адрес не определён'));
     subtitle.title = `${subscriptionTitle(row.subscription)} · ${row.transport || '—'} · ${row.security || '—'}`;
     description.append(name, subtitle);
     node.append(description);
@@ -223,16 +224,36 @@ function renderDetails() {
   }
   text('detail-title', row.name);
   const meta = el('div', 'detail-meta');
-  meta.append(badge(row.status), el('span', '', `${(row.protocol || '—').toUpperCase()} · ${row.transport || '—'} · ${row.security || '—'}`));
+  meta.append(badge(row.status), el('span', '', row.balancer ? `Балансировщик · ${row.balancer.strategy} · ${row.balancer.member_count} участников` : `${(row.protocol || '—').toUpperCase()} · ${row.transport || '—'} · ${row.security || '—'}`));
   $('detail-meta').replaceChildren(meta);
   const body = document.createDocumentFragment();
   body.append(facts([
-    ['Сервер', row.server], ['Страна', row.country], ['Подписка', subscriptionTitle(row.subscription)], ['Внешний IP', row.exit_ip],
+    ['Сервер', row.server_port ? `${row.server}:${row.server_port}` : row.server], ['Страна', row.country], ['Подписка', subscriptionTitle(row.subscription)], ['Внешний IP', row.exit_ip],
     ['Задержка проверки IP', ms(row.latency_ms)], ['Данные подписки', row.fresh ? 'Обновлены' : 'Кеш / ошибка загрузки'],
     ['Сеть выхода', [row.asn, row.asn_org].filter(Boolean).join(' ') || '—'], ['Страна выхода', row.geo_country || '—'],
     ['Проверено', fullDate(single && spot.row ? spot.at : snapshot.cycle.finished_at)], ['Попыток проверки IP', row.attempts],
   ]));
   if (row.detail) body.append(el('p', 'notice warning', detailMessages[row.detail] || row.detail));
+  if (row.balancer) {
+    const group = el('section', 'detail-section');
+    group.append(el('h3', '', 'Балансировщик Xray'));
+    group.append(facts([['Стратегия', row.balancer.strategy], ['Участников', row.balancer.member_count],
+      ['Наблюдавшиеся IP', (row.exit_ips || [row.exit_ip]).filter(Boolean).join(', ')]]));
+    const members = el('details');
+    members.append(el('summary', '', `Участники (${row.balancer.member_count})`));
+    const list = el('ul');
+    for (const member of row.balancer.members) {
+      const item = el('li');
+      item.append(el('strong', '', member.name), document.createTextNode(` · ${member.server}:${member.port || '—'} · ${member.protocol}`));
+      list.append(item);
+    }
+    members.append(list);
+    group.append(members);
+    body.append(group);
+  }
+  if (row.shared_probe) body.append(el('p', 'ctl-note', `Подключение совпадает по адресу и параметрам с «${row.shared_probe.name}». Использован результат общей проверки.`));
+  if (row.services_shared) body.append(el('p', 'ctl-note', `Сайты уже проверены в этом цикле для выходного IP ${row.services_ip}. Результат использован повторно; само подключение проверено отдельно.`));
+
   [['Проверки внешнего IP', row.health_checks || []], ['Доступность сервисов', row.services || []]].forEach(([title, checks]) => {
     const section = el('section', 'detail-section');
     section.append(el('h3', '', title));
@@ -415,6 +436,7 @@ async function refresh() {
         if (option.value) option.textContent = subscriptionTitle(option.value);
       }
       updateOptions('protocol-filter', (snapshot.cycle?.results || []).map(row => row.protocol), 'Все протоколы');
+      for (const option of $('protocol-filter').options) if (option.value === 'balancer') option.textContent = 'Балансировщик';
       // Preserve keyboard focus when a new cycle replaces table rows.
       const focused = document.activeElement?.dataset.open;
       renderRows();
