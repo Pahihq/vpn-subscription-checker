@@ -2,19 +2,19 @@
 .an-tools,.an-item,.an-bounds,.an-frame { display:flex; align-items:center; gap:12px }
 .an-tools { flex-wrap:wrap; margin-bottom:16px }
 .an-tools h2 { font-size:17px; font-weight:550; margin:0 auto 0 0 }
-.an-field { max-width:100%; min-width:0; min-height:44px; padding:8px 12px; color:var(--ink); background:var(--surface); border:1px solid #53695a }
+.an-field { max-width:100%; min-width:0; min-height:44px; padding:8px 12px; color:var(--ink); background:var(--surface); border:1px solid var(--control-line) }
 .an-hint,.an-meta,.an-bounds,.an-scale,.an-count { font-size:13px; line-height:1.55; color:var(--muted) }
 .an-hint { white-space:pre-wrap; margin:14px 0 }
-.an-table,.an-map,.an-chart { border:1px solid var(--line); background:var(--surface); border-radius:9px }
-.an-table,.an-map { position:relative; width:100%; overflow:auto; max-height:66vh; scrollbar-color:#678471 var(--surface) }
+.an-table,.an-map,.an-chart { border:1px solid var(--line); background:var(--surface); border-radius:4px }
+.an-table,.an-map { position:relative; width:100%; overflow:auto; max-height:66vh; scrollbar-color:#72727d var(--surface) }
 .an-table .an-hint,.an-map .an-hint { margin:20px }
 .an-table table { border-collapse:separate; border-spacing:0 }
 .an-table th,.an-table td { min-width:94px; max-width:200px; padding:8px; text-align:center; font-size:12px; overflow-wrap:anywhere; line-height:1.4 }
 .an-table td:last-child { width:auto; padding:8px }
-.an-table thead th { position:sticky; top:0; z-index:2; height:56px; background:#243127; color:var(--ink) }
-.an-table th:first-child { position:sticky; left:0; z-index:1; text-align:left; border-right:1px solid #405045; min-width:clamp(124px,24vw,240px); padding:8px 14px }
+.an-table thead th { position:sticky; top:0; z-index:2; height:56px; background:var(--raised); color:var(--ink) }
+.an-table th:first-child { position:sticky; left:0; z-index:1; text-align:left; border-right:1px solid var(--line); min-width:clamp(124px,24vw,240px); padding:8px 14px }
 .an-table thead th:first-child { z-index:3 }
-.an-table tr:hover th[scope=row] { background:#27382d }
+.an-table tr:hover th[scope=row] { background:var(--raised) }
 .an-open { min-height:44px; background:none; border:0; text-align:left; padding:4px 0; font-size:13px; line-height:1.45; color:var(--ink); font-weight:550; overflow-wrap:anywhere }
 .an-open small { display:block; font-size:12px; font-weight:400; color:var(--muted) }
 .an-open:hover { color:var(--green); text-decoration:underline }
@@ -34,16 +34,22 @@
 .an-bounds { justify-content:space-between; font-variant-numeric:tabular-nums }
 .an-range { margin:0; width:100%; accent-color:var(--green); height:44px }
 .an-time { display:block; font-size:14px; line-height:1.5; font-variant-numeric:tabular-nums }
-.an-world { display:block; width:auto; height:auto; stroke:#152019; stroke-width:1.2 }
+.an-world { display:block; width:auto; height:auto; stroke:var(--rail); stroke-width:1.2 }
 .an-world[width="100%"] { width:100% }
 .an-world[width="200%"] { width:200% }
 .an-world[width="400%"] { width:400% }
-.an-land { fill:#324338 }
-.an-land.active { fill:#47765a }
+.an-land { fill:#35353d }
+.an-land.active { fill:#6d6655 }
 .an-pin { cursor:pointer; font-weight:650 }
 .an-pin:hover circle { stroke:var(--ink); stroke-width:4 }
+.an-pin:focus-visible { outline:none }
+.an-pin:focus-visible circle { stroke:var(--focus); stroke-width:4 }
+.an-map-tooltip { position:absolute; z-index:4; width:max-content; max-width:min(320px,calc(100% - 16px)); max-height:min(240px,calc(100% - 16px)); overflow:auto; padding:12px 16px; border:1px solid var(--control-line); border-radius:4px; background:var(--raised); color:var(--ink); font-size:13px; line-height:1.6; overflow-wrap:anywhere; box-shadow:0 8px 24px #00000040 }
+.an-map-tooltip strong { font-weight:500; color:var(--muted) }
+.an-map-tooltip ul { list-style:none; padding:0; margin:4px 0 0 }
+.an-map-tooltip li + li { margin-top:4px }
 .an-item { border-bottom:1px solid var(--line); padding:10px 0; display:grid; grid-template-columns: minmax(0,1fr) minmax(0,1fr) auto; overflow-wrap:anywhere }
-.an-insights { margin-top:18px; padding:14px; border:1px solid var(--line); border-radius:9px; background:var(--surface) }
+.an-insights { margin-top:18px; padding:14px; border:1px solid var(--line); border-radius:4px; background:var(--surface) }
 .an-insights h3 { margin:18px 0 8px; font-size:14px; font-weight:550 }
 .an-insight-row { display:flex; justify-content:space-between; align-items:center; gap:12px; padding:8px 4px; border-bottom:1px solid var(--line); font-size:13px; overflow-wrap:anywhere }
 .an-insight-value { color:var(--green); font-variant-numeric:tabular-nums; white-space:nowrap }

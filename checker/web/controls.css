@@ -1,14 +1,13 @@
-.sidebar { overflow-y:auto }
 .scan-actions,.ctl-actions,.ctl-item,.ctl-rule {display:flex;align-items:center;gap:10px}
 .ctl-actions,.ctl-item {flex-wrap:wrap;margin:15px 0}
-.ctl-panel {background:var(--surface);border:1px solid var(--line);border-radius:10px;padding:22px;margin:18px 0}
+.ctl-panel {background:var(--surface);border:1px solid var(--line);border-radius:4px;padding:24px;margin:18px 0}
 .ctl-panel h2,.ctl-panel h3 {margin-top:0}
 .ctl-grid {display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:16px}
 .ctl-panel label {display:grid;gap:8px;font-size:13px;margin:12px 0}
 .ctl-panel label.inline {display:flex;align-items:center;min-height:44px}
 .ctl-panel input:not([type=checkbox]),.ctl-panel select {
   min-height:44px;width:100%;min-width:0;background:var(--bg);color:var(--ink);
-  padding:10px 12px;border:1px solid #637968;font-size:14px
+  padding:10px 12px;border:1px solid var(--control-line);font-size:14px
 }
 .ctl-panel input[type=checkbox] {accent-color:var(--green);width:20px;height:20px}
 .ctl-item {border-bottom:1px solid var(--line);padding-bottom:14px}
@@ -20,7 +19,7 @@
 .ctl-panel .ctl-actions:last-child {border-top:1px solid var(--line);padding-top:18px;margin:20px 0 0}
 #subscriptions-view .section-heading:not(:first-child) {margin-top:32px}
 #ctl-feedback:not([hidden]) {background:var(--rail);padding:14px;border:1px solid var(--line);border-radius:8px}
-#ctl-feedback:focus {outline:2px solid var(--green);outline-offset:3px;scroll-margin:16px}
+#ctl-feedback:focus {outline:2px solid var(--focus);outline-offset:3px;scroll-margin:16px}
 #check-now,.ctl-actions button,.ctl-item button,.ctl-rule button,.nav-link {min-height:44px}
 #check-now {font-size:13px;padding:10px 15px}
 @media(max-width:1050px) {
@@ -31,12 +30,6 @@
   .ctl-grid {grid-template-columns:1fr;gap:0}
 }
 @media(max-width:620px) {
-  .sidebar {padding:16px 12px 0;overflow:visible}
-  .sidebar nav {display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:4px;margin:14px 0 8px}
-  .sidebar .nav-link {flex-direction:column;justify-content:center;align-items:center;gap:6px;min-width:0;font-size:12px;padding:9px 0;border-radius:6px}
-  .sidebar .nav-link svg {display:block;width:17px;height:17px}
-  .sidebar .nav-count {display:none}
-  .sidebar [data-view=nodes],.sidebar [data-view=notifications] {font-size:11px}
   .scan-actions #refresh {width:44px}
   .scan-actions {width:100%}
   #check-now {flex:1}
@@ -46,10 +39,4 @@
   .ctl-rule {padding-bottom:12px;border-bottom:1px solid var(--line);gap:8px}
   .ctl-rule input:not([type=checkbox]) {grid-column:1/-1}
   .ctl-rule button {grid-column:2}
-}
-@media(max-width:355px) {
-  .sidebar {padding-inline:6px}
-  .sidebar nav {gap:2px}
-  .sidebar .nav-link {font-size:11px}
-  .sidebar [data-view=nodes],.sidebar [data-view=notifications] {font-size:10px}
 }

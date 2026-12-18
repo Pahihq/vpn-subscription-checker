@@ -5,6 +5,7 @@
 Skills installed for this repository live in `.agents/skills/`. Prefer these local copies; do not install or update global skills for this project. Versions and sources are recorded in `.agents/skills/SOURCES.json`.
 
 - UI implementation and design decisions: `.agents/skills/ui-ux-pro-max/SKILL.md`.
+- Removing generic UI patterns: `.agents/skills/unslop/SKILL.md` (Damir Sokolovsky / heydamir, CC BY 4.0; project-local installation).
 - Critique and final polish: `.agents/skills/impeccable/SKILL.md`.
 - Color questions: `.agents/skills/color-expert/SKILL.md`.
 - Accessibility, keyboard, contrast and semantic HTML: `.agents/skills/accessibility-audit-websites/SKILL.md`; check applicable WCAG 2.2 criteria as well as AA text contrast.

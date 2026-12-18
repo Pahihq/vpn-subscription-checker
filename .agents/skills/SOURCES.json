@@ -128,6 +128,16 @@
       "skill_sha256": "e395a1377174ffd6e2aa00a63e7e16df6afe6fcb32c2210bbac2b60117e4e0fd",
       "trust": "acceptable",
       "execution": "copied only; no hooks, package managers or startup scripts executed"
+    },
+    {
+      "name": "unslop",
+      "source": "https://github.com/heydamir/unslop",
+      "commit": "896748a3220f50b16070b065941d9abba9e9b4f3",
+      "skill_sha256": "722481fe9782dcfb28f66620a208a105c53c22560d6fc609cdde5dee3f43962d",
+      "license": "CC-BY-4.0",
+      "author": "Damir Sokolovsky (@heydamir)",
+      "trust": "acceptable",
+      "execution": "project-local files only; no hooks, package managers or startup scripts executed"
     }
   ],
   "notes": [

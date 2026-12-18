@@ -2,6 +2,10 @@
 
 const renderAnalytics = (() => {
   let world, selectedCountry = '', service = '', search = '', scope = 'all', page = 0;
+  let dismissMapTooltip;
+  document.addEventListener('keydown', event => {
+    if (event.key === 'Escape') dismissMapTooltip?.();
+  });
   const regions = new Intl.DisplayNames('ru', {type: 'region'});
   const region = code => /^[A-Z]{2}$/.test(code) ? regions.of(code) : 'Без страны';
 
@@ -191,15 +195,59 @@ const renderAnalytics = (() => {
     if (!countries.includes(selectedCountry === '?' ? '' : selectedCountry)) selectedCountry = '';
     const filter = select('Страна подключения',[['','Все страны'], ...countries.map(c => [c || '?',region(c)])],selectedCountry);
     const scroll = el('div','an-map');
+    const tooltip = el('div','an-map-tooltip');
+    tooltip.id = 'map-connection-tooltip';
+    tooltip.setAttribute('role','tooltip');
+    tooltip.hidden = true;
+    let activePin, hideTimer;
+    function hideTooltip() {
+      clearTimeout(hideTimer);
+      activePin?.removeAttribute('aria-describedby');
+      activePin = null;
+      tooltip.hidden = true;
+    }
+    function deferHide() {
+      clearTimeout(hideTimer);
+      hideTimer = setTimeout(() => {
+        if (!tooltip.matches(':hover') && document.activeElement !== activePin) hideTooltip();
+      }, 150);
+    }
+    function showTooltip(pin, country, names) {
+      hideTooltip();
+      activePin = pin;
+      tooltip.replaceChildren(el('strong','',region(country)));
+      const connections = el('ul');
+      names.forEach(name => connections.append(el('li','',name)));
+      tooltip.append(connections);
+      tooltip.hidden = false;
+      pin.setAttribute('aria-describedby',tooltip.id);
+      positionTooltip(pin);
+    }
+    function positionTooltip(pin) {
+      const box = pin.getBoundingClientRect();
+      const frame = scroll.getBoundingClientRect();
+      const left = Math.max(8, Math.min(box.left - frame.left + box.width / 2 - tooltip.offsetWidth / 2,
+        scroll.clientWidth - tooltip.offsetWidth - 8));
+      const below = box.bottom - frame.top + 8;
+      const top = below + tooltip.offsetHeight <= scroll.clientHeight - 8 ? below :
+        Math.max(8, box.top - frame.top - tooltip.offsetHeight - 8);
+      tooltip.style.left = (scroll.scrollLeft + left) + 'px';
+      tooltip.style.top = (scroll.scrollTop + top) + 'px';
+    }
+    tooltip.onpointerenter = () => clearTimeout(hideTimer);
+    tooltip.onpointerleave = deferHide;
+    scroll.onscroll = () => { if (activePin) positionTooltip(activePin); };
+    dismissMapTooltip = hideTooltip;
     const list = el('div','an-list');
     const zoom = select('Масштаб карты',[['1','100%'],['2','200%'],['4','400%']],'1');
     root.append(toolbar('Карта подключений',filter,zoom),scroll,
       hint('Точка — геолокация выходного IP, кольцо — ориентир по стране. Выберите отметку или страну в списке. Карта Natural Earth.'),list);
     countryInsights(root, snapshot?.insights);
-    const graph = svg('svg',{viewBox:'0 0 1440 720',class:'an-world','aria-hidden':'true'});
+    const graph = svg('svg',{viewBox:'0 0 1440 720',class:'an-world',role:'group','aria-label':'Отметки подключений на карте'});
     const pins = svg('g',{});
     const positions = new Map();
     function draw() {
+      hideTooltip();
       const key = filter.value;
       selectedCountry = key;
       const shown = rows.filter(row => !key || (code(row)||'?') === key);
@@ -221,10 +269,21 @@ const renderAnalytics = (() => {
       }
       const radius = Math.max(5, 1440 * 13 / Math.max(280,scroll.clientWidth) / Number(zoom.value));
       for (const {point:[x,y],exact,country,names} of clusters.values()) {
-        const g = svg('g',{class:'an-pin',transform:'translate('+x+' '+y+')'});
-        g.append(svg('title',{}, region(country)+' · '+names.join(', ')),
-          svg('circle',{r:radius,fill:exact?'var(--green)':'var(--bg)',stroke:'var(--green)'}));
+        const g = svg('g',{class:'an-pin',transform:'translate('+x+' '+y+')',tabindex:'0',role:'button',
+          'aria-label':region(country)+' · '+names.join(', ')});
+        g.append(svg('circle',{r:radius,fill:exact?'var(--green)':'var(--bg)',stroke:'var(--green)'}));
         g.append(svg('text',{y:radius*.34,'font-size':radius,'text-anchor':'middle',stroke:'none',fill:exact?'var(--bg)':'var(--green)'},names.length));
+        g.onpointerenter = () => showTooltip(g,country,names);
+        g.onpointerleave = () => { if (document.activeElement !== g) deferHide(); };
+        g.onfocus = () => showTooltip(g,country,names);
+        g.onblur = deferHide;
+        g.onkeydown = event => {
+          if (event.key === 'Enter' || event.key === ' ') {
+            event.preventDefault();
+            g.onclick();
+            filter.focus();
+          }
+        };
         g.onclick = () => {filter.value = key ? '' : country || '?'; draw();};
         pins.append(g);
       }
@@ -244,7 +303,7 @@ const renderAnalytics = (() => {
         graph.append(svg('path',{d,class:countries.includes(country)?'an-land active':'an-land'}));
       }
       graph.append(pins);
-      scroll.replaceChildren(graph);
+      scroll.replaceChildren(graph,tooltip);
       graph.setAttribute('width','100%');
       draw();
     } catch {

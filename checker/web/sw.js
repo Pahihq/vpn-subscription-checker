@@ -1,6 +1,6 @@
 'use strict';
 // Only public assets belong in Cache Storage. Never cache API or metrics.
-const cacheName = 'vpn-monitor-v1';
+const cacheName = 'vpn-monitor-v2';
 const shell = ['/', '/app.js', '/app.css', '/analytics.js', '/analytics.css', '/controls.js',
   '/controls.css', '/world.json', '/favicon.svg', '/manifest.webmanifest',
   '/icon-192.png', '/icon-512.png', '/icon-180.png'];
