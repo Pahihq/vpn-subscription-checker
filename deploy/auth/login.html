@@ -1,7 +1,21 @@
 <!doctype html>
-<html lang="ru"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Вход — Nodewatch</title>
+<html lang="ru"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Вход — VPN Monitor</title>
 <style>
-:root{color-scheme:dark;font:16px/1.5 "Segoe UI",system-ui,sans-serif;color:#e1e9e2;background:#101512}*{box-sizing:border-box}body{margin:0;min-height:100svh;display:grid;place-items:center;padding:24px}main{width:100%;max-width:380px}h1{font-size:28px;line-height:1.2;margin:0 0 12px;letter-spacing:-.02em}p{color:#a1afa4;margin:0 0 32px}label{display:block;margin:20px 0 8px}input,button{font:inherit;width:100%;min-height:48px;border-radius:7px}input{border:1px solid #617768;background:#171e1a;color:#e1e9e2;padding:10px 12px;caret-color:#8dd4a4}button{border:0;background:#8dd4a4;color:#101512;font-weight:600;cursor:pointer;margin-top:28px}button:hover{background:#a5e3b8}:focus-visible{outline:2px solid #8dd4a4;outline-offset:4px}::selection{background:#8dd4a4;color:#101512}.error{color:#f4a8a0;margin:20px 0 0}.brand{display:flex;align-items:center;gap:12px;margin-bottom:36px;font-weight:600}.brand svg{color:#8dd4a4}footer{margin-top:24px;color:#a1afa4;font-size:14px}a{color:#8dd4a4}
+:root { color-scheme:dark; font:16px/1.5 "Segoe UI",system-ui,sans-serif; color:#eeeeef; background:#141416 }
+* { box-sizing:border-box }
+body { margin:0; min-height:100svh; display:grid; place-items:center; padding:16px }
+main { width:100%; max-width:440px; padding:clamp(20px,6vw,36px); border:1px solid #36363d; border-radius:12px; background:#1b1b1e }
+.brand { display:flex; align-items:center; gap:12px; margin-bottom:32px; font-weight:600 }
+h1 { font-size:28px; line-height:1.2; margin:0 0 8px }
+p,footer { color:#a6a6af; margin:0; font-size:14px }
+label { display:block; margin:20px 0 8px; font-size:14px }
+input,button { font:inherit; width:100%; min-height:48px; border-radius:4px }
+input { border:1px solid #72727d; background:#141416; color:#eeeeef; padding:10px 12px; caret-color:#edc078 }
+button { border:0; background:#eeeeef; color:#111113; font-weight:600; cursor:pointer; margin-top:24px }
+button:hover { background:#edc078 }
+:focus-visible { outline:2px solid #edc078; outline-offset:3px }
+.error { color:#f0a29b; margin-top:16px }
+footer { margin-top:20px; padding-top:16px; border-top:1px solid #36363d }
 </style>
-<main><div class="brand"><svg aria-hidden="true" width="28" height="28" viewBox="0 0 28 28" fill="none"><path d="M3 15h5l3-9 5 17 4-11h5" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>Nodewatch</div><h1>Вход в панель</h1><p>Введите логин и пароль для доступа к мониторингу.</p>
+<main><div class="brand"><svg aria-hidden="true" width="36" height="36" viewBox="0 0 40 40"><rect x="1" y="1" width="38" height="38" rx="10" fill="#29241d" stroke="#ad8955"/><path d="M10 26h6l8-12h6" fill="none" stroke="#edc078" stroke-width="2.5"/><circle cx="10" cy="26" r="3" fill="#edc078"/><circle cx="30" cy="14" r="3" fill="#edc078"/></svg>VPN Monitor</div><h1>Вход в панель</h1><p>Введите логин и пароль для доступа к мониторингу.</p>
 <form method="post" action="/login"><label for="username">Логин</label><input id="username" name="username" autocomplete="username" required maxlength="128" autocapitalize="none" spellcheck="false"><label for="password">Пароль</label><input id="password" name="password" type="password" autocomplete="current-password" required maxlength="1024">{{ERROR}}<button type="submit">Войти</button></form><footer>Сессия действует 12 часов.</footer></main></html>

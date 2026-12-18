@@ -241,7 +241,11 @@ const renderAnalytics = (() => {
     const list = el('div','an-list');
     const zoom = select('Масштаб карты',[['1','100%'],['2','200%'],['4','400%']],'1');
     root.append(toolbar('Карта подключений',filter,zoom),scroll,
-      hint('Точка — геолокация выходного IP, кольцо — ориентир по стране. Выберите отметку или страну в списке. Карта Natural Earth.'),list);
+      el('div','an-map-legend'),list);
+    root.querySelector('.an-map-legend').append(
+      el('span','an-legend-exact','По выходному IP'),
+      el('span','an-legend-country','Ориентир по стране'),
+      el('small','','Natural Earth'));
     countryInsights(root, snapshot?.insights);
     const graph = svg('svg',{viewBox:'0 0 1440 720',class:'an-world',role:'group','aria-label':'Отметки подключений на карте'});
     const pins = svg('g',{});
@@ -271,8 +275,8 @@ const renderAnalytics = (() => {
       for (const {point:[x,y],exact,country,names} of clusters.values()) {
         const g = svg('g',{class:'an-pin',transform:'translate('+x+' '+y+')',tabindex:'0',role:'button',
           'aria-label':region(country)+' · '+names.join(', ')});
-        g.append(svg('circle',{r:radius,fill:exact?'var(--green)':'var(--bg)',stroke:'var(--green)'}));
-        g.append(svg('text',{y:radius*.34,'font-size':radius,'text-anchor':'middle',stroke:'none',fill:exact?'var(--bg)':'var(--green)'},names.length));
+        g.append(svg('circle',{r:radius,fill:exact?'var(--accent)':'#29241d',stroke:'var(--accent)'}));
+        g.append(svg('text',{y:radius*.34,'font-size':radius,'text-anchor':'middle',stroke:'none',fill:exact?'var(--bg)':'var(--accent)'},names.length));
         g.onpointerenter = () => showTooltip(g,country,names);
         g.onpointerleave = () => { if (document.activeElement !== g) deferHide(); };
         g.onfocus = () => showTooltip(g,country,names);
@@ -302,6 +306,10 @@ const renderAnalytics = (() => {
         positions.set(country,[x,y]);
         graph.append(svg('path',{d,class:countries.includes(country)?'an-land active':'an-land'}));
       }
+      graph.prepend(svg('path',{class:'an-graticule',d:[
+        ...Array.from({length:11},(_,i) => 'M'+(120*(i+1))+' 0v720'),
+        ...Array.from({length:5},(_,i) => 'M0 '+(120*(i+1))+'h1440'),
+      ].join(' '),'aria-hidden':'true'}));
       graph.append(pins);
       scroll.replaceChildren(graph,tooltip);
       graph.setAttribute('width','100%');

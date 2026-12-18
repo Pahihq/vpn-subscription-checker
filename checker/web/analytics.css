@@ -38,8 +38,16 @@
 .an-world[width="100%"] { width:100% }
 .an-world[width="200%"] { width:200% }
 .an-world[width="400%"] { width:400% }
-.an-land { fill:#35353d }
-.an-land.active { fill:#6d6655 }
+.an-map { background:#101719; border-radius:8px }
+.an-graticule { stroke:#29363a; stroke-width:1; vector-effect:non-scaling-stroke }
+.an-land { fill:#304044; stroke:#162124; vector-effect:non-scaling-stroke }
+.an-land.active { fill:#5b5140 }
+.an-map-legend { display:flex; align-items:center; flex-wrap:wrap; gap:8px 20px; padding:12px 0; color:var(--muted); font-size:12px }
+.an-map-legend span { display:inline-flex; align-items:center; gap:8px }
+.an-map-legend span::before { content:""; width:9px; height:9px; border:1px solid var(--accent); border-radius:50% }
+.an-legend-exact::before { background:var(--accent) }
+.an-map-legend small { margin-inline-start:auto; font-size:inherit }
+.an-pin circle { stroke-width:1.5; vector-effect:non-scaling-stroke }
 .an-pin { cursor:pointer; font-weight:650 }
 .an-pin:hover circle { stroke:var(--ink); stroke-width:4 }
 .an-pin:focus-visible { outline:none }
