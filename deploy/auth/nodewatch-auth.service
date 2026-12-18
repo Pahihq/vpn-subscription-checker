@@ -1,0 +1,16 @@
+[Unit]
+Description=Nodewatch session authentication
+After=network.target
+[Service]
+User=www-data
+Group=www-data
+Environment=NODEWATCH_AUTH_CONFIG=/etc/nodewatch-auth.json
+ExecStart=/usr/bin/python3 /opt/vpn-subscription-checker/deploy/auth/server.py
+Restart=always
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+RestrictAddressFamilies=AF_INET AF_UNIX
+[Install]
+WantedBy=multi-user.target
