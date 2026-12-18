@@ -15,6 +15,19 @@ const diagnostics = {
   'TLS HANDSHAKE FAILED': 'Ошибка TLS', 'TLS VERIFICATION FAILED': 'Ошибка сертификата',
   'NETWORK ERROR': 'Ошибка сети', 'IP LITERAL': 'IP-адрес',
 };
+const detailMessages = {
+  'Both IP checks succeeded': 'Оба независимых источника подтвердили внешний IP.',
+  'Partial verification or required service failure': 'Проверка пройдена частично: ответил один источник IP или не прошёл обязательный сервис.',
+  'IP checks succeeded and latency exceeds the threshold': 'Внешний IP подтверждён, задержка превышает установленный порог.',
+  'No TLS or HTTP response through tunnel': 'Нет подтверждённого ответа через VPN. Прямые подключения не подтверждают работу узла.',
+  'IP verification incomplete with observed traffic': 'Через VPN получены ответы, но внешний IP определить не удалось. Ошибка IP-сервиса не означает, что туннель отключён.',
+  'IP verification did not finish': 'Проверка внешнего IP не завершена.',
+  'Unsupported or invalid configuration': 'Неподдерживаемая или некорректная конфигурация подключения.',
+  'Invalid endpoint configuration': 'Xray отклонил конфигурацию подключения.',
+  'Xray could not start or exited': 'Xray не запустился или завершился во время проверки.',
+};
+const checkKinds = {head: 'заголовки HTTPS', content: 'содержимое страницы', json: 'JSON-ответ', http: 'HTTP-статус', media: 'частичная загрузка', gemini: 'API Gemini'};
+const routeLabels = {PROXY: 'Через VPN', DIRECT: 'Напрямую с сервера', BLOCK: 'Заблокирован правилом', UNKNOWN: 'Не подтверждён'};
 const rank = {OFFLINE: 0, 'CONFIG ERROR': 1, DEGRADED: 2, UNKNOWN: 3, 'HIGH LATENCY': 4, ONLINE: 5};
 let snapshot = null;
 let statusFilter = 'all';
@@ -219,19 +232,27 @@ function renderDetails() {
     ['Сеть выхода', [row.asn, row.asn_org].filter(Boolean).join(' ') || '—'], ['Страна выхода', row.geo_country || '—'],
     ['Проверено', fullDate(single && spot.row ? spot.at : snapshot.cycle.finished_at)], ['Попыток проверки IP', row.attempts],
   ]));
-  if (row.detail) body.append(el('p', 'notice warning', row.detail));
+  if (row.detail) body.append(el('p', 'notice warning', detailMessages[row.detail] || row.detail));
   [['Проверки внешнего IP', row.health_checks || []], ['Доступность сервисов', row.services || []]].forEach(([title, checks]) => {
     const section = el('section', 'detail-section');
     section.append(el('h3', '', title));
     if (!checks.length) section.append(el('p', 'no-details', 'Нет результатов в этом цикле.'));
+    const providerAttempts = new Map();
     checks.forEach((check, index) => {
       const item = el('div', 'diagnostic');
       const heading = el('div', 'diagnostic-heading');
-      heading.append(el('h4', '', check.name || `Источник IP ${index + 1}`), badge(check.status));
+      const provider = check.provider || index + 1;
+      const attempt = check.attempt || (providerAttempts.get(provider) || 0) + 1;
+      providerAttempts.set(provider, attempt);
+      heading.append(el('h4', '', check.name || `Источник IP ${provider} · попытка ${attempt}`), badge(check.status));
       item.append(heading);
-      if (check.kind) item.append(el('small', '', `${check.required ? 'Обязательная' : 'Дополнительная'} проверка · ${check.kind}`));
+      if (check.kind) item.append(el('small', '', `${check.required ? 'Обязательная' : 'Дополнительная'} проверка · ${checkKinds[check.kind] || check.kind}`));
+      if (check.source) item.append(el('small', '', check.source));
+      if (check.http_status === 403) item.append(el('p', 'ctl-note', 'Сайт отклонил запрос (HTTP 403). Причину отказа этот код не сообщает.'));
+      if (check.http_status === 429) item.append(el('p', 'ctl-note', 'Сайт ограничил частоту запросов (HTTP 429).'));
       const timings = check.timings || {};
       item.append(facts([
+        ['Маршрут', routeLabels[check.route] || 'Не записан в этом цикле'],
         ['HTTP', check.http_status || 'Нет ответа'], ['Полное время', ms(check.latency_ms ?? timings.total_ms)],
         ...(check.kind ? [['DNS через туннель', labels[check.dns] || diagnostics[check.dns] || check.dns]] : []),
       ]));
